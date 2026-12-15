@@ -1,0 +1,16 @@
+[package]
+name = "agent_nft"
+version = "0.2.0"
+edition = "2021"
+description = "ICRC-7 collection where every token is an on-chain AI agent with its own wallet and keys"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+agent_core = { path = "../agent_core", features = ["candid"] }
+candid = { workspace = true }
+ic-cdk = { workspace = true }
+serde = { workspace = true }
+icrc-ledger-types = "0.1"
+ic-cdk-timers = "0.11"

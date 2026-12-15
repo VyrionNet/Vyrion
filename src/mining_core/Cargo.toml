@@ -1,0 +1,13 @@
+[package]
+name = "mining_core"
+version = "0.1.0"
+edition = "2021"
+description = "Emission schedule, fair-launch dev share, miner/validator staking, work reports and slashing"
+
+[features]
+default = []
+candid = ["dep:candid", "dep:serde"]
+
+[dependencies]
+candid = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }

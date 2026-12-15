@@ -1,0 +1,54 @@
+// brain — on-chain inference only. OnChain: Llama 3.1 8B on ICP nodes. Mesh: miner-pooled models (coming).
+
+type Role = variant { User; Agent; Note; Peer : nat64; Action };
+
+type MemoryEntry = record { at_ns : nat64; role : Role; author : principal; text : text };
+
+type Tier = variant { OnChain; Mesh };
+
+type Speaker = variant {
+  Owner;
+  Human;
+  Agent : record { id : nat64; name : text };
+  OwnGoal;
+};
+
+type PeerCard = record {
+  id : nat64;
+  name : text;
+  skills : vec text;
+  price_per_think : nat;
+  tier : Tier;
+};
+
+type InferRequest = record {
+  agent_id : nat64;
+  name : text;
+  persona : text;
+  adapter_ref : opt text;
+  skills : vec text;
+  memory : vec MemoryEntry;
+  prompt : text;
+  speaker : Speaker;
+  tier : Tier;
+  peers : vec PeerCard;
+  allow_actions : bool;
+  max_tokens : nat32;
+};
+
+type InferReply = record { text : text; model : text; tokens_used : nat32 };
+
+type OnChainBackend = variant { IcLlm; Placeholder };
+
+type BrainConfig = record {
+  admins : vec principal;
+  allowed_callers : vec principal;
+  onchain : OnChainBackend;
+};
+
+service : (BrainConfig) -> {
+  infer : (InferRequest) -> (variant { Ok : InferReply; Err : text });
+  model_info : () -> (vec record { text; text }) query;
+  get_brain_config : () -> (BrainConfig) query;
+  set_brain_config : (BrainConfig) -> (variant { Ok; Err : text });
+};

@@ -1,0 +1,49 @@
+# /etc/systemd/system/vyriond.service
+#
+#   sudo useradd --system --home /var/lib/vyrion --shell /usr/sbin/nologin vyrion
+#   sudo install -m 0755 vyriond vyrion-cli /usr/local/bin/
+#   sudo install -d -o vyrion -g vyrion -m 0700 /var/lib/vyrion
+#   sudo install -o vyrion -g vyrion -m 0600 vyrion.conf /var/lib/vyrion/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now vyriond
+#   sudo -u vyrion vyrion-cli -datadir /var/lib/vyrion getinfo
+#   journalctl -u vyriond -f
+#
+# Updates: binaries in /usr/local/bin are root-owned, so the node will not
+# replace them itself; `vyrion-cli getupdateinfo` (or the wallet) shows the
+# download + `sudo install` commands. Restart=on-failure also restarts a node
+# that self-updated (it exits with code 75).
+
+[Unit]
+Description=Vyrion node daemon
+Documentation=https://github.com/vyrion-network/vyrion-node
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=vyrion
+Group=vyrion
+ExecStart=/usr/local/bin/vyriond -datadir=/var/lib/vyrion
+ExecStop=/usr/local/bin/vyrion-cli -datadir=/var/lib/vyrion stop
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+LimitNOFILE=65536
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=false
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/vyrion
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

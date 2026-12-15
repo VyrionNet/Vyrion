@@ -1,0 +1,254 @@
+// agent_nft — ICRC-7 collection where every token is an on-chain AI agent.
+// Regenerate after changes: candid-extractor target/wasm32-unknown-unknown/release/agent_nft.wasm
+
+type Account = record { owner : principal; subaccount : opt blob };
+
+type Role = variant { User; Agent; Note; Peer : nat64; Action };
+
+type Tier = variant { OnChain; Mesh };
+
+type Autonomy = record {
+  enabled : bool;
+  goal : text;
+  interval_secs : nat64;
+  daily_budget : nat;
+  spent_today : nat;
+  day : nat64;
+  next_run_ns : nat64;
+  runs : nat64;
+};
+
+type AutonomyInput = record { goal : text; interval_secs : nat64; daily_budget : nat };
+
+type Action = variant {
+  Message : record { to : nat64; text : text };
+  Pay : record { to : nat64; amount : nat };
+};
+
+type ActionOutcome = record { action : Action; ok : bool; detail : text };
+
+type ActResult = record { text : text; model : text; actions : vec ActionOutcome };
+
+type MessageReply = record {
+  from_id : nat64;
+  to_id : nat64;
+  text : text;
+  model : text;
+  paid : nat;
+  tx_index : nat64;
+};
+
+type Turn = record { speaker_id : nat64; text : text };
+
+type Conversation = record { turns : vec Turn; stopped : opt text };
+
+type MemoryEntry = record { at_ns : nat64; role : Role; author : principal; text : text };
+
+type AgentProfile = record {
+  id : nat64;
+  owner : Account;
+  name : text;
+  persona : text;
+  adapter_ref : opt text;
+  created_at_ns : nat64;
+  interactions : nat64;
+  earned : nat;
+  price_per_think : nat;
+  public : bool;
+  memory_len : nat64;
+  wallet : Account;
+  skills : vec text;
+  tier : Tier;
+  autonomy : opt Autonomy;
+};
+
+type Config = record {
+  name : text;
+  symbol : text;
+  description : text;
+  supply_cap : nat64;
+  mint_price : nat;
+  mint_enabled : bool;
+  compute_fee : nat;
+  mesh_fee : nat;
+  max_turns : nat32;
+  min_autonomy_interval_secs : nat64;
+  default_price_per_think : nat;
+  vyrn_ledger : opt principal;
+  brain : opt principal;
+  treasury : Account;
+  ecdsa_key_name : text;
+  admins : vec principal;
+};
+
+type InitArgs = record { config : Config };
+
+type AgentError = variant {
+  NotFound;
+  Unauthorized;
+  InvalidInput : text;
+  SupplyCapReached;
+  MintDisabled;
+  Busy;
+  NotConfigured : text;
+  Payment : text;
+  Inference : text;
+  Wallet : text;
+  Keys : text;
+  Budget : text;
+};
+
+type ThinkReply = record { text : text; model : text; tokens_used : nat32; paid : nat; tx_index : nat64 };
+
+type TxKind = variant { Mint; Transfer; Approve; Revoke; Think; Burn; Message; Pay };
+
+type Tx = record {
+  index : nat64;
+  kind : TxKind;
+  token_id : nat64;
+  at_ns : nat64;
+  from : opt Account;
+  to : opt Account;
+  spender : opt Account;
+  amount : opt nat;
+  memo : opt blob;
+};
+
+type Value = variant {
+  Nat : nat;
+  Int : int;
+  Text : text;
+  Blob : blob;
+  Array : vec Value;
+  Map : vec record { text; Value };
+};
+
+type TransferArg = record {
+  from_subaccount : opt blob;
+  to : Account;
+  token_id : nat;
+  memo : opt blob;
+  created_at_time : opt nat64;
+};
+
+type TransferError = variant {
+  NonExistingTokenId;
+  InvalidRecipient;
+  Unauthorized;
+  GenericError : record { error_code : nat64; message : text };
+};
+
+type TransferResult = variant { Ok : nat; Err : TransferError };
+
+type ApprovalInfo = record {
+  spender : Account;
+  from_subaccount : opt blob;
+  expires_at : opt nat64;
+  memo : opt blob;
+  created_at_time : opt nat64;
+};
+
+type ApproveTokenArg = record { token_id : nat; approval_info : ApprovalInfo };
+
+type ApproveTokenError = variant {
+  InvalidSpender;
+  Unauthorized;
+  NonExistingTokenId;
+  GenericError : record { error_code : nat; message : text };
+};
+
+type ApproveTokenResult = variant { Ok : nat; Err : ApproveTokenError };
+
+type RevokeTokenApprovalArg = record {
+  spender : opt Account;
+  from_subaccount : opt blob;
+  token_id : nat;
+  memo : opt blob;
+  created_at_time : opt nat64;
+};
+
+type IsApprovedArg = record { spender : Account; from_subaccount : opt blob; token_id : nat };
+
+type TransferFromArg = record {
+  spender_subaccount : opt blob;
+  from : Account;
+  to : Account;
+  token_id : nat;
+  memo : opt blob;
+  created_at_time : opt nat64;
+};
+
+type Standard = record { name : text; url : text };
+
+service : (InitArgs) -> {
+  // ---- agents ----
+  mint_agent : (name : text, persona : text) -> (variant { Ok : nat; Err : AgentError });
+  admin_mint : (to : Account, name : text, persona : text) -> (variant { Ok : nat; Err : AgentError });
+  think : (token_id : nat, prompt : text) -> (variant { Ok : ThinkReply; Err : AgentError });
+  get_agent : (token_id : nat) -> (variant { Ok : AgentProfile; Err : AgentError }) query;
+  get_memory : (token_id : nat) -> (variant { Ok : vec MemoryEntry; Err : AgentError }) query;
+  set_name : (token_id : nat, name : text) -> (variant { Ok; Err : AgentError });
+  set_persona : (token_id : nat, persona : text) -> (variant { Ok; Err : AgentError });
+  set_price : (token_id : nat, price : nat) -> (variant { Ok; Err : AgentError });
+  set_public : (token_id : nat, public : bool) -> (variant { Ok; Err : AgentError });
+  set_adapter : (token_id : nat, adapter_ref : opt text) -> (variant { Ok; Err : AgentError });
+  add_note : (token_id : nat, text : text) -> (variant { Ok; Err : AgentError });
+  wipe_memory : (token_id : nat) -> (variant { Ok; Err : AgentError });
+
+  set_skills : (token_id : nat, skills : vec text) -> (variant { Ok; Err : AgentError });
+  set_tier : (token_id : nat, tier : Tier) -> (variant { Ok; Err : AgentError });
+
+  // ---- agent ↔ agent ----
+  agent_message : (from : nat, to : nat, text : text) -> (variant { Ok : MessageReply; Err : AgentError });
+  agent_converse : (a : nat, b : nat, opening : text, turns : nat32) -> (variant { Ok : Conversation; Err : AgentError });
+  think_and_act : (token_id : nat, instruction : text) -> (variant { Ok : ActResult; Err : AgentError });
+  find_agents : (skill : opt text, limit : nat32) -> (vec AgentProfile) query;
+
+  // ---- autonomy ----
+  set_autonomy : (token_id : nat, settings : opt AutonomyInput) -> (variant { Ok; Err : AgentError });
+  run_autonomy_now : (token_id : nat) -> (variant { Ok; Err : AgentError });
+
+  // ---- agent wallet & keys ----
+  agent_spendable : (token_id : nat) -> (variant { Ok : nat; Err : AgentError });
+  agent_account : (token_id : nat) -> (variant { Ok : Account; Err : AgentError }) query;
+  agent_withdraw : (token_id : nat, ledger : principal, to : Account, amount : nat) -> (variant { Ok : nat; Err : AgentError });
+  sweep_protocol_fees : (token_id : nat) -> (variant { Ok : nat; Err : AgentError });
+  agent_public_key : (token_id : nat) -> (variant { Ok : blob; Err : AgentError });
+  agent_sign_hash : (token_id : nat, message_hash : blob) -> (variant { Ok : blob; Err : AgentError });
+
+  // ---- admin ----
+  get_config : () -> (Config) query;
+  set_config : (Config) -> (variant { Ok; Err : AgentError });
+
+  // ---- ICRC-10 / ICRC-7 ----
+  icrc10_supported_standards : () -> (vec Standard) query;
+  icrc7_collection_metadata : () -> (vec record { text; Value }) query;
+  icrc7_name : () -> (text) query;
+  icrc7_symbol : () -> (text) query;
+  icrc7_description : () -> (opt text) query;
+  icrc7_logo : () -> (opt text) query;
+  icrc7_total_supply : () -> (nat) query;
+  icrc7_supply_cap : () -> (opt nat) query;
+  icrc7_max_query_batch_size : () -> (opt nat) query;
+  icrc7_max_update_batch_size : () -> (opt nat) query;
+  icrc7_default_take_value : () -> (opt nat) query;
+  icrc7_max_take_value : () -> (opt nat) query;
+  icrc7_max_memo_size : () -> (opt nat) query;
+  icrc7_atomic_batch_transfers : () -> (opt bool) query;
+  icrc7_token_metadata : (vec nat) -> (vec opt vec record { text; Value }) query;
+  icrc7_owner_of : (vec nat) -> (vec opt Account) query;
+  icrc7_balance_of : (vec Account) -> (vec nat) query;
+  icrc7_tokens : (prev : opt nat, take : opt nat) -> (vec nat) query;
+  icrc7_tokens_of : (account : Account, prev : opt nat, take : opt nat) -> (vec nat) query;
+  icrc7_transfer : (vec TransferArg) -> (vec opt TransferResult);
+
+  // ---- ICRC-37 (subset) ----
+  icrc37_approve_tokens : (vec ApproveTokenArg) -> (vec opt ApproveTokenResult);
+  icrc37_revoke_token_approvals : (vec RevokeTokenApprovalArg) -> (vec opt ApproveTokenResult);
+  icrc37_is_approved : (vec IsApprovedArg) -> (vec bool) query;
+  icrc37_transfer_from : (vec TransferFromArg) -> (vec opt TransferResult);
+
+  // ---- transaction log ----
+  get_transactions : (start : nat64, length : nat64) -> (vec Tx) query;
+  transaction_count : () -> (nat64) query;
+};

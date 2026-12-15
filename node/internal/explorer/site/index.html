@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vyrion Explorer</title>
+<meta name="description" content="Vyrion (VYRN) block explorer: blocks, transactions, addresses, Vyrion World and a public API.">
+<link rel="icon" href="/assets/logo.png">
+<link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<header class="pub-top">
+  <a class="brand" href="#explorer"><img src="/assets/logo.png" alt="" width="34" height="34"><span>VYRION</span></a>
+  <span id="netBadge" class="badge" hidden></span>
+  <nav class="pub-nav" aria-label="Main">
+    <a href="#explorer" data-view="explorer">Explorer</a>
+    <a href="#world" data-view="world">Vyrion World</a>
+    <a href="#mine" data-view="mine">Mine</a>
+    <a href="#api" data-view="api">API</a>
+    <a href="https://github.com/VyrionNet/Vyrion/releases/latest" rel="noopener">Get the wallet</a>
+  </nav>
+</header>
+<main id="view" class="view pub-view" tabindex="-1"></main>
+<footer class="pub-foot small muted">
+  <span>Vyrion · Scrypt proof of work · 21,000,000 VYRN · no premine</span>
+  <span id="footStatus"></span>
+</footer>
+<div id="modal" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <button type="button" class="modal-x" id="modalX" aria-label="Close">×</button>
+    <h2 id="modalTitle"></h2>
+    <div id="modalBody"></div>
+  </div>
+</div>
+<div id="toasts" aria-live="polite"></div>
+<script src="/site.js"></script>
+<script src="/assets/voice.js"></script>
+<script src="/assets/world.js"></script>
+<script src="/assets/explore.js"></script>
+<script src="/site-end.js"></script>
+</body>
+</html>

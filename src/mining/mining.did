@@ -1,0 +1,114 @@
+// mining — sole minter of VYRN. Fair launch: ledger starts empty; all coins come from here.
+
+type Account = record { owner : principal; subaccount : opt blob };
+
+type Role = variant { Miner; Validator };
+
+type Params = record {
+  max_supply : nat;
+  initial_epoch_reward : nat;
+  halving_interval_epochs : nat64;
+  epoch_secs : nat64;
+  genesis_ns : nat64;
+  dev_bps_by_era : vec nat16;
+  validator_bps : nat16;
+  min_miner_stake : nat;
+  min_validator_stake : nat;
+  unbonding_epochs : nat64;
+  report_quorum : nat32;
+  slash_bps : nat16;
+  slash_quorum : nat32;
+  max_units_per_miner : nat64;
+  grace_epochs : nat64;
+};
+
+type MiningInit = record {
+  params : opt Params;
+  dev_account : Account;
+  admins : vec principal;
+  test_mode : bool;
+};
+
+type Node = record {
+  "principal" : principal;
+  role : Role;
+  stake : nat;
+  unbonding : nat;
+  unbonding_release_epoch : nat64;
+  active : bool;
+  registered_epoch : nat64;
+  lifetime_units : nat64;
+  lifetime_rewards : nat;
+  slashed_total : nat;
+  endpoint : text;
+};
+
+type EpochRecord = record {
+  epoch : nat64;
+  reward : nat;
+  dev_amount : nat;
+  validator_amount : nat;
+  miner_amount : nat;
+  unminted : nat;
+  reports : nat32;
+  miners_paid : nat32;
+  slashed : vec record { principal; nat };
+};
+
+type EmissionInfo = record {
+  current_epoch : nat64;
+  era : nat64;
+  epoch_reward : nat;
+  dev_bps : nat16;
+  committed : nat;
+  claimed : nat;
+  burned : nat;
+  max_supply : nat;
+  next_halving_epoch : nat64;
+};
+
+type FairLaunchInfo = record {
+  emission : EmissionInfo;
+  dev_bps_by_era : vec nat16;
+  dev_account : Account;
+  validator_bps : nat16;
+  test_mode : bool;
+  vyrn_ledger : opt principal;
+};
+
+type MiningError = variant {
+  AlreadyRegistered;
+  NotRegistered;
+  NotValidator;
+  StakeTooLow : nat;
+  EpochNotOver;
+  AlreadyFinalized;
+  OutOfOrder : nat64;
+  NotReady : text;
+  InvalidInput : text;
+  Unauthorized;
+  Ledger : text;
+};
+
+service : (MiningInit) -> {
+  set_vyrn_ledger : (principal) -> (variant { Ok; Err : MiningError });
+  lower_dev_schedule : (vec nat16) -> (variant { Ok; Err : MiningError });
+  test_faucet : (principal, nat) -> (variant { Ok : nat; Err : MiningError });
+
+  register : (role : Role, stake : nat, endpoint : text) -> (variant { Ok; Err : MiningError });
+  add_stake : (nat) -> (variant { Ok; Err : MiningError });
+  unbond : (nat) -> (variant { Ok; Err : MiningError });
+  withdraw_unbonded : () -> (variant { Ok : nat; Err : MiningError });
+
+  submit_report : (epoch : nat64, units : vec record { principal; nat64 }, failed : vec principal) -> (variant { Ok; Err : MiningError });
+  finalize_next : () -> (variant { Ok : EpochRecord; Err : MiningError });
+  claim : (opt blob) -> (variant { Ok : nat; Err : MiningError });
+
+  fair_launch_info : () -> (FairLaunchInfo) query;
+  params : () -> (Params) query;
+  get_node : (principal) -> (opt Node) query;
+  list_nodes : (opt Role, bool) -> (vec Node) query;
+  get_epoch : (nat64) -> (opt EpochRecord) query;
+  accrued : (Account) -> (nat) query;
+  current_epoch : () -> (nat64) query;
+};

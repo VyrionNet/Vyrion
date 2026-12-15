@@ -1,0 +1,27 @@
+/* Public explorer layout on top of the wallet's app.css (same colours and components). */
+body{display:flex;flex-direction:column;min-height:100vh;height:auto}
+.pub-top{display:flex;align-items:center;gap:16px;padding:0 20px;min-height:58px;border-bottom:1px solid var(--line);background:#0B0B15;position:sticky;top:0;z-index:20;flex-wrap:wrap}
+.pub-top .brand{color:var(--text);text-decoration:none}
+.pub-nav{display:flex;gap:4px;margin-left:auto;flex-wrap:wrap}
+.pub-nav a{color:var(--muted);text-decoration:none;padding:8px 12px;border-radius:8px;font-size:14px}
+.pub-nav a:hover{color:var(--text);background:var(--panel2)}
+.pub-nav a.active{color:var(--text);background:var(--panel2);box-shadow:inset 0 -2px 0 var(--cyan)}
+.pub-view{flex:1;width:100%;max-width:1240px;margin:0 auto;padding:26px 20px 40px;overflow:visible;height:auto}
+.pub-foot{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 20px;border-top:1px solid var(--line)}
+.api-ep{display:grid;grid-template-columns:64px minmax(0,1fr);gap:4px 12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.api-ep:last-child{border-bottom:0}
+.api-ep .m{font-family:var(--mono);font-size:12px;font-weight:700;color:var(--green);padding-top:2px}
+.api-ep .m.post{color:var(--amber)}
+.api-ep .p{font-family:var(--mono);font-size:13.5px;word-break:break-all}
+.api-ep .d{grid-column:2;color:var(--muted);font-size:14px}
+pre.code{background:#0B0B15;border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow:auto;font:13px/1.55 var(--mono);margin:8px 0 0}
+@media (max-width:760px){
+  .pub-top{padding:8px 16px;gap:8px}
+  .pub-nav{margin-left:0;width:100%;overflow-x:auto;flex-wrap:nowrap}
+  .pub-nav a{white-space:nowrap;padding:7px 10px}
+  .pub-view{padding:18px 16px 32px}
+  .api-ep{grid-template-columns:52px minmax(0,1fr)}
+  .pub-view .card{overflow-x:auto}
+  .pub-view table th,.pub-view table td{white-space:nowrap}
+  .pub-view .grid.cols-4{grid-template-columns:repeat(2,minmax(0,1fr))}
+}

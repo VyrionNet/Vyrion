@@ -1,0 +1,14 @@
+[package]
+name = "agent_core"
+version = "0.1.0"
+edition = "2021"
+description = "Pure state machine for on-chain AI agent tokens (no IC dependencies, fully unit-tested)"
+
+[features]
+default = []
+# Enabled by the canister so all types derive CandidType/Deserialize.
+candid = ["dep:candid", "dep:serde"]
+
+[dependencies]
+candid = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }

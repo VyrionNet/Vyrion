@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vyrion Pool · Mine VYRN on the official node</title>
+<meta name="description" content="Official Vyrion mining pool: PPLNS, 1% fee, automatic payouts, mined on the trusted vyrionnet.com node. Scrypt ASICs, GPUs and CPUs.">
+<meta name="theme-color" content="#080808">
+<link rel="icon" href="/logo-mark.png">
+<meta property="og:title" content="Vyrion Pool">
+<meta property="og:description" content="Mine VYRN on the official node. PPLNS, 1% fee, automatic payouts.">
+<meta property="og:image" content="https://vyrionnet.com/og-image.jpg">
+<style>
+:root{--bg:#080808;--panel:#10101a;--panel2:#161624;--line:#24243a;--text:#eeedfb;--muted:#a7a9c4;--dim:#7e809d;
+--cyan:#3de0ff;--violet:#a57cff;--green:#4ade9b;--red:#ff7a8a;--amber:#ffc266;
+--mono:ui-monospace,"Cascadia Mono","SF Mono",Consolas,monospace;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,"Segoe UI",Roboto,sans-serif}
+a{color:var(--cyan);text-decoration:none}a:hover{text-decoration:underline}
+.mono{font-family:var(--mono)}
+.wrap{max-width:1180px;margin:0 auto;padding:0 22px}
+/* header */
+header{position:sticky;top:0;z-index:5;background:rgba(8,8,8,.86);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+header .wrap{display:flex;align-items:center;gap:22px;height:62px}
+.brand{display:flex;align-items:center;gap:10px;color:var(--text);font-weight:800;letter-spacing:.24em}
+.brand img{width:28px;height:28px;border-radius:7px}
+nav{display:flex;gap:18px;margin-left:auto;font-size:14px}
+nav a{color:var(--muted)}nav a:hover,nav a.on{color:var(--text);text-decoration:none}
+nav a.on{box-shadow:0 2px 0 var(--cyan)}
+/* hero */
+.hero{position:relative;overflow:hidden;border-bottom:1px solid var(--line)}
+#field{position:absolute;inset:0;width:100%;height:100%;opacity:.55}
+.hero .wrap{position:relative;display:grid;grid-template-columns:1.25fr 1fr;gap:34px;padding-top:54px;padding-bottom:46px;align-items:center}
+.tags{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px}
+.tag{font:700 11px/1 var(--mono);letter-spacing:.14em;padding:6px 9px;border-radius:6px;border:1px solid var(--line);color:var(--muted);background:rgba(16,16,26,.7)}
+.tag.live{color:var(--green);border-color:#1f5a40}.tag.live i{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:7px;box-shadow:0 0 10px var(--green);animation:pulse 1.6s infinite}
+@keyframes pulse{50%{opacity:.35}}
+h1{font-size:46px;line-height:1.05;margin:0 0 14px;letter-spacing:-.02em}
+h1 em{font-style:normal;background:linear-gradient(90deg,var(--cyan),var(--violet));-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{color:var(--muted);font-size:17px;max-width:560px;margin:0 0 22px}
+.connect{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.url{font:600 15px var(--mono);padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--cyan)}
+.btn{font:600 14px system-ui;padding:12px 16px;border-radius:10px;border:1px solid var(--cyan);background:rgba(61,224,255,.08);color:var(--text);cursor:pointer}
+.btn:hover{background:rgba(61,224,255,.16)}.btn.ghost{border-color:var(--line);background:none;color:var(--muted)}
+/* round ring */
+.ringbox{justify-self:center;position:relative;width:300px;height:300px}
+.ringbox svg{width:100%;height:100%;transform:rotate(-90deg)}
+.ringtxt{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+.ringtxt .k{font:700 11px var(--mono);letter-spacing:.16em;color:var(--dim)}
+.ringtxt .v{font-size:44px;font-weight:800;letter-spacing:-.02em}
+.ringtxt .s{color:var(--muted);font-size:13px;max-width:190px}
+/* stats */
+.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin:26px 0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.stat .k{font:700 10.5px var(--mono);letter-spacing:.14em;color:var(--dim);text-transform:uppercase}
+.stat .v{font-size:23px;font-weight:750;margin-top:4px;letter-spacing:-.01em}
+.stat .s{font-size:12.5px;color:var(--muted)}
+.stat.c{border-top:2px solid var(--cyan)}.stat.p{border-top:2px solid var(--violet)}.stat.g{border-top:2px solid var(--green)}.stat.a{border-top:2px solid var(--amber)}
+h2{font-size:20px;margin:0 0 4px;letter-spacing:-.01em}
+.sub{color:var(--muted);margin:0 0 14px;font-size:14px}
+.row2{display:grid;grid-template-columns:1.6fr 1fr;gap:16px;margin-bottom:16px}
+canvas.chart{width:100%;height:220px;display:block}
+.legend{display:flex;gap:14px;font-size:12.5px;color:var(--muted);margin-top:6px}
+.legend b{display:inline-block;width:10px;height:3px;margin-right:6px;vertical-align:middle;border-radius:2px}
+/* tabs */
+.tabs{display:flex;gap:6px;margin:10px 0 12px;flex-wrap:wrap}
+.tabs button{font:600 13px system-ui;padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:none;color:var(--muted);cursor:pointer}
+.tabs button.on{border-color:var(--cyan);color:var(--text);background:rgba(61,224,255,.08)}
+pre{margin:0;background:#0b0b14;border:1px solid var(--line);border-radius:10px;padding:12px 14px;font:13px/1.6 var(--mono);color:#cfd1ea;white-space:pre-wrap;word-break:break-all;position:relative}
+pre .cp{position:absolute;top:8px;right:8px;font:600 11px system-ui;padding:4px 8px;border-radius:6px;border:1px solid var(--line);background:var(--panel2);color:var(--muted);cursor:pointer}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:7px 12px;font-size:14px}.kv .k{color:var(--dim)}
+/* tables */
+.tw{overflow-x:auto;-webkit-overflow-scrolling:touch}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+.tw td,.tw th{white-space:nowrap}
+.row2>*,.stats>*,.mstats>*,.hero .wrap>*{min-width:0}
+th{text-align:left;font:700 10.5px var(--mono);letter-spacing:.12em;color:var(--dim);text-transform:uppercase;padding:8px 10px;border-bottom:1px solid var(--line)}
+td{padding:9px 10px;border-bottom:1px solid #1a1a2a;vertical-align:middle}
+tr:hover td{background:#0e0e18}
+td.r,th.r{text-align:right}
+.pill{font:700 10.5px var(--mono);letter-spacing:.08em;padding:4px 7px;border-radius:6px;border:1px solid var(--line);text-transform:uppercase;white-space:nowrap}
+.pill.ok{color:var(--green);border-color:#1f5a40}.pill.wait{color:var(--amber);border-color:#5a4a20}.pill.bad{color:var(--red);border-color:#5a2630}
+.bar{height:5px;border-radius:3px;background:#1d1d2e;overflow:hidden;min-width:70px}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--violet),var(--cyan))}
+.new td{animation:flash 2.5s ease-out}@keyframes flash{from{background:rgba(74,222,155,.18)}}
+/* lookup */
+.lookup{display:flex;gap:10px;margin-bottom:14px}
+.lookup input{flex:1;font:14px var(--mono);padding:12px 14px;border-radius:10px;border:1px solid var(--line);background:#0b0b14;color:var(--text)}
+.lookup input:focus{outline:none;border-color:var(--cyan)}
+.mstats{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:12px}
+.empty{color:var(--dim);font-size:14px;padding:14px 0}
+.alert{border:1px solid #5a4a20;background:#1b160c;color:var(--amber);border-radius:10px;padding:10px 14px;margin:16px 0 0;font-size:14px}
+.how{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.how .n{font:800 12px var(--mono);color:var(--cyan);letter-spacing:.1em}
+.how h3{margin:6px 0 6px;font-size:15.5px}.how p{margin:0;color:var(--muted);font-size:13.5px}
+section{margin:26px 0}
+footer{border-top:1px solid var(--line);margin-top:40px;padding:26px 0 40px;color:var(--dim);font-size:13px}
+footer .wrap{display:flex;gap:18px;flex-wrap:wrap;align-items:center}footer nav{margin-left:auto}
+.small{font-size:12.5px;color:var(--dim)}
+@media(max-width:980px){.hero .wrap,.row2{grid-template-columns:1fr}.stats{grid-template-columns:repeat(3,1fr)}.how{grid-template-columns:1fr 1fr}.mstats{grid-template-columns:repeat(2,1fr)}h1{font-size:36px}.ringbox{width:240px;height:240px}nav{display:none}}
+@media(max-width:560px){.stats{grid-template-columns:1fr 1fr}.how{grid-template-columns:1fr}.kv{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <a class="brand" href="/"><img src="/logo-mark.png" alt="">VYRION</a>
+  <nav><a href="/">Home</a><a href="/news/">News</a><a href="/explorer">Explorer</a><a class="on" href="/pool/">Pool</a><a href="/explorer#api">API</a><a href="/whitepaper.pdf">Whitepaper</a></nav>
+</div></header>
+
+<div class="hero">
+  <canvas id="field"></canvas>
+  <div class="wrap">
+    <div>
+      <div class="tags"><span class="tag live"><i></i><span id="liveTag">CONNECTING</span></span><span class="tag">PPLNS</span><span class="tag" id="feeTag">1% FEE</span><span class="tag">SCRYPT</span></div>
+      <h1>Mine VYRN on the <em>official node</em></h1>
+      <p class="lead">The Vyrion pool runs on vyrionnet.com, the network's own seed node. Every miner shares every block, so small rigs get steady payouts instead of waiting for luck. Payouts are automatic.</p>
+      <div class="connect"><span class="url" id="poolUrl">stratum+tcp://vyrionnet.com:3334</span><button class="btn" data-copy="#poolUrl">Copy</button><a class="btn ghost" href="#connect">Setup guide</a></div>
+      <div id="alert"></div>
+    </div>
+    <div class="ringbox">
+      <svg viewBox="0 0 200 200"><defs><linearGradient id="rg" x1="0" x2="1"><stop offset="0" stop-color="#a57cff"/><stop offset="1" stop-color="#3de0ff"/></linearGradient></defs>
+        <circle cx="100" cy="100" r="86" fill="none" stroke="#1b1b2c" stroke-width="12"/>
+        <circle id="ring" cx="100" cy="100" r="86" fill="none" stroke="url(#rg)" stroke-width="12" stroke-linecap="round" stroke-dasharray="540.35" stroke-dashoffset="540.35" style="transition:stroke-dashoffset 1s ease"/></svg>
+      <div class="ringtxt"><span class="k">CURRENT ROUND</span><span class="v" id="effort">–</span><span class="s" id="effortSub">work toward the next block</span></div>
+    </div>
+  </div>
+</div>
+
+<main class="wrap">
+  <div class="stats">
+    <div class="card stat c"><div class="k">Pool hashrate</div><div class="v" id="sHash">–</div><div class="s" id="sShare">–</div></div>
+    <div class="card stat p"><div class="k">Miners</div><div class="v" id="sMiners">–</div><div class="s" id="sWorkers">–</div></div>
+    <div class="card stat g"><div class="k">Blocks found</div><div class="v" id="sBlocks">–</div><div class="s" id="sLast">–</div></div>
+    <div class="card stat a"><div class="k">Expected</div><div class="v" id="sExp">–</div><div class="s">blocks per day at this rate</div></div>
+    <div class="card stat c"><div class="k">Paid to miners</div><div class="v" id="sPaid">–</div><div class="s" id="sPaidN">–</div></div>
+    <div class="card stat p"><div class="k">Network</div><div class="v" id="sNet">–</div><div class="s" id="sHeight">–</div></div>
+  </div>
+
+  <div class="row2">
+    <div class="card"><h2>Pool hashrate · 24 h</h2><p class="sub">Sampled every 5 minutes from accepted shares.</p><canvas class="chart" id="chart"></canvas>
+      <div class="legend"><span><b style="background:var(--cyan)"></b>hashrate</span><span><b style="background:var(--violet)"></b>miners</span><span id="peak" style="margin-left:auto" class="mono"></span></div></div>
+    <div class="card"><h2>Pool rules</h2><p class="sub">Read before you point your rigs here.</p>
+      <div class="kv" id="rules">
+        <span class="k">Payout scheme</span><span>PPLNS: each block is shared over the last shares worth <b id="rWin">2</b>× the network difficulty</span>
+        <span class="k">Fee</span><span><b id="rFee">1%</b> of each block, paid to the Vyrion dev fund</span>
+        <span class="k">Payouts</span><span>automatic at <b id="rMin">1</b> VYRN or more, checked every <span id="rEvery">10 minutes</span>; the network fee (~0.00002 VYRN) comes out of the payout</span>
+        <span class="k">Maturity</span><span>block rewards become payable after <b id="rMat">101</b> confirmations; orphaned blocks pay nothing</span>
+        <span class="k">Username</span><span>your Vyrion address, optionally <span class="mono">.rigname</span></span>
+        <span class="k">Solo instead?</span><span>port <span class="mono">3333</span> mines solo: a block you find pays you in full, no fee, no sharing</span>
+      </div></div>
+  </div>
+
+  <section class="card" id="lookupCard">
+    <h2>Your miner</h2><p class="sub">Paste the address you mine with to see your workers, share of the round, balances and payouts.</p>
+    <form class="lookup" id="lookupForm"><input id="addr" placeholder="V… your Vyrion address" autocomplete="off" spellcheck="false"><button class="btn">Look up</button></form>
+    <div id="miner"><div class="empty">No address yet.</div></div>
+  </section>
+
+  <section class="card" id="connect">
+    <h2>Connect your miner</h2><p class="sub">Use your own Vyrion address as the worker name. Any password works.</p>
+    <div class="tabs" id="tabs"><button class="on" data-t="asic">Scrypt ASIC</button><button data-t="gpu">Vyrion GPU miner</button><button data-t="cpu">cpuminer</button><button data-t="hive">HiveOS</button></div>
+    <div id="tabbody"></div>
+    <p class="small" style="margin-top:12px">No wallet yet? Download it from the <a href="https://github.com/VyrionNet/Vyrion/releases">releases page</a>; your first address is on its Receive page.</p>
+  </section>
+
+  <div class="row2">
+    <section class="card" style="margin:0"><h2>Blocks found</h2><p class="sub">Rewards are shared when a block matures.</p>
+      <div class="tw"><table><thead><tr><th>Height</th><th>Found</th><th>Effort</th><th class="r">Reward</th><th>Status</th></tr></thead><tbody id="blocks"></tbody></table></div></section>
+    <section class="card" style="margin:0"><h2>Latest payouts</h2><p class="sub">Every payout is an ordinary transaction.</p>
+      <div class="tw"><table><thead><tr><th>To</th><th class="r">Amount</th><th>Status</th></tr></thead><tbody id="payouts"></tbody></table></div></section>
+  </div>
+
+  <section>
+    <div class="how">
+      <div class="card"><div class="n">01</div><h3>Mine shares</h3><p>Your rig solves easy "shares" all the time. Each share proves work; harder rigs send more of them.</p></div>
+      <div class="card"><div class="n">02</div><h3>The pool finds a block</h3><p>When any share is also a full block, its reward goes to the pool's address on chain.</p></div>
+      <div class="card"><div class="n">03</div><h3>Shared by work</h3><p>The reward is split over the last shares worth <span id="howWin">2</span> network difficulties, in proportion to each miner's work.</p></div>
+      <div class="card"><div class="n">04</div><h3>Paid automatically</h3><p>After <span id="howMat">101</span> confirmations the coins are payable, and balances of <span id="howMin">1 VYRN</span> or more are sent to your address.</p></div>
+    </div>
+    <p class="small" style="margin-top:14px">The pool holds mined rewards from when a block is found until they are paid out. Hashrate figures are estimates from shares. Prefer to decentralise? Mining solo on port 3333, or on another pool, helps the network too.</p>
+  </section>
+</main>
+
+<footer><div class="wrap"><span>VYRION · VYRN</span><span>Fair launch · no premine</span>
+  <nav style="display:flex"><a href="/news/">News</a><a href="/explorer">Explorer</a><a href="/pool/">Pool</a><a href="/explorer#api">API</a><a href="/whitepaper.pdf">Whitepaper</a></nav></div></footer>
+
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtHash = (h) => { h = Number(h || 0); const u = ['H/s', 'kH/s', 'MH/s', 'GH/s', 'TH/s', 'PH/s']; let i = 0; while (h >= 1000 && i < u.length - 1) { h /= 1000; i++; } return h.toFixed(i ? 2 : 0) + ' ' + u[i]; };
+const fmtAmt = (s) => { const n = Number(s || 0); return n >= 1000 ? n.toLocaleString(undefined, { maximumFractionDigits: 2 }) : n >= 1 ? n.toLocaleString(undefined, { maximumFractionDigits: 4 }) : n ? String(Number(n.toFixed(8))) : '0'; };
+const short = (a, n = 6) => (a && a.length > 2 * n + 1 ? a.slice(0, n) + '…' + a.slice(-n) : a || '');
+const ago = (t) => { if (!t) return '–'; const s = Math.max(0, Date.now() / 1000 - t); if (s < 60) return Math.round(s) + ' s ago'; if (s < 3600) return Math.round(s / 60) + ' min ago'; if (s < 86400) return (s / 3600).toFixed(1) + ' h ago'; return (s / 86400).toFixed(1) + ' d ago'; };
+const pct = (x) => (x * 100 >= 10 ? (x * 100).toFixed(0) : (x * 100).toFixed(1)) + '%';
+const api = (p) => fetch('/api/v1/' + p, { cache: 'no-store' }).then(async (r) => { const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j; });
+const stor = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+
+// --- copy buttons ---
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-copy],.cp'); if (!b) return;
+  const src = b.dataset.copy ? $(b.dataset.copy).textContent : b.parentElement.dataset.text;
+  navigator.clipboard?.writeText(src).then(() => { const t = b.textContent; b.textContent = 'Copied'; setTimeout(() => (b.textContent = t), 1200); }).catch(() => {});
+});
+
+// --- setup tabs ---
+let URL_ = 'stratum+tcp://vyrionnet.com:3334';
+const tabs = {
+  asic: () => `<div class="kv"><span class="k">Pool URL</span><span class="mono">${esc(URL_)}</span><span class="k">Worker</span><span class="mono">YOUR_VYRION_ADDRESS.rig1</span><span class="k">Password</span><span class="mono">x</span></div>
+    <p class="small">Antminer L3+/L7, Goldshell, Elphapex and other Scrypt ASICs: open the miner's web page → Miner Configuration, put these in Pool 1, save. Add <span class="mono">stratum+tcp://vyrionnet.com:3333</span> as Pool 2 to fall back to solo mining.</p>`,
+  gpu: () => code(`vyrion-gpuminer -o ${URL_} -u YOUR_VYRION_ADDRESS.rig1`) + `<p class="small">The Vyrion GPU miner comes with the wallet download (Windows and Linux, OpenCL). Use <span class="mono">-i balanced</span> on a desktop you also use.</p>`,
+  cpu: () => code(`minerd -a scrypt -o ${URL_} -u YOUR_VYRION_ADDRESS.rig1 -p x`) + `<p class="small">cpuminer works for testing; CPUs earn very little next to GPUs and ASICs.</p>`,
+  hive: () => `<div class="kv"><span class="k">Coin</span><span>VYRN (custom)</span><span class="k">Wallet</span><span class="mono">YOUR_VYRION_ADDRESS</span><span class="k">Pool</span><span>Configure in miner → <span class="mono">${esc(URL_)}</span></span><span class="k">Miner</span><span>Custom: vyrion-gpuminer, or your ASIC's own firmware</span><span class="k">Template</span><span class="mono">%WAL%.%WORKER_NAME%</span></div>`,
+};
+function code(s) { return `<pre data-text="${esc(s)}">${esc(s)}<button class="cp">Copy</button></pre>`; }
+let tab = 'asic';
+function drawTab() { $('#tabbody').innerHTML = tabs[tab](); document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === tab)); }
+$('#tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { tab = b.dataset.t; drawTab(); } });
+drawTab();
+
+// --- background: drifting hash glyphs (light, pauses when hidden) ---
+(function field() {
+  const c = $('#field'), x = c.getContext('2d'); let w, h, cols = [], last = 0;
+  const glyphs = '0123456789abcdef';
+  function size() { const r = c.getBoundingClientRect(), d = Math.min(2, devicePixelRatio || 1); w = c.width = r.width * d; h = c.height = r.height * d; x.setTransform(1, 0, 0, 1, 0, 0); x.scale(d, d); cols = Array.from({ length: Math.ceil(r.width / 22) }, () => ({ y: Math.random() * r.height, v: 12 + Math.random() * 30, a: Math.random() })); }
+  size(); addEventListener('resize', size);
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function frame(t) {
+    const dt = Math.min(0.1, (t - last) / 1000 || 0); last = t;
+    const r = c.getBoundingClientRect(); x.fillStyle = 'rgba(8,8,8,.18)'; x.fillRect(0, 0, r.width, r.height);
+    x.font = '12px ui-monospace,monospace';
+    cols.forEach((col, i) => {
+      col.y += col.v * dt; if (col.y > r.height + 20) { col.y = -20; col.a = Math.random(); }
+      const g = glyphs[(Math.random() * 16) | 0];
+      x.fillStyle = i % 3 ? `rgba(61,224,255,${0.12 + col.a * 0.25})` : `rgba(165,124,255,${0.12 + col.a * 0.25})`;
+      x.fillText(g, i * 22 + 6, col.y);
+    });
+    if (!reduce && !document.hidden) requestAnimationFrame(frame); else setTimeout(() => requestAnimationFrame(frame), 1000);
+  }
+  requestAnimationFrame(frame);
+})();
+
+// --- hashrate chart ---
+function drawChart(hist) {
+  const c = $('#chart'), d = Math.min(2, devicePixelRatio || 1), r = c.getBoundingClientRect();
+  c.width = r.width * d; c.height = r.height * d; const x = c.getContext('2d'); x.scale(d, d);
+  const W = r.width, H = r.height, P = { l: 8, r: 8, t: 12, b: 22 };
+  x.clearRect(0, 0, W, H);
+  if (!hist.length) { x.fillStyle = '#7e809d'; x.font = '13px system-ui'; x.fillText('Collecting samples: the chart fills in over the first hours.', 12, H / 2); return; }
+  const maxH = Math.max(...hist.map((p) => p.hashrate), 1), maxM = Math.max(...hist.map((p) => p.miners), 1);
+  const t0 = hist[0].t, t1 = Math.max(hist[hist.length - 1].t, t0 + 1);
+  const X = (t) => P.l + ((t - t0) / (t1 - t0)) * (W - P.l - P.r), Y = (v, m) => H - P.b - (v / m) * (H - P.t - P.b);
+  x.strokeStyle = '#1b1b2c'; x.lineWidth = 1;
+  for (let i = 0; i <= 3; i++) { const y = P.t + (i * (H - P.t - P.b)) / 3; x.beginPath(); x.moveTo(P.l, y); x.lineTo(W - P.r, y); x.stroke(); }
+  const g = x.createLinearGradient(0, P.t, 0, H - P.b); g.addColorStop(0, 'rgba(61,224,255,.35)'); g.addColorStop(1, 'rgba(61,224,255,0)');
+  x.beginPath(); hist.forEach((p, i) => (i ? x.lineTo(X(p.t), Y(p.hashrate, maxH)) : x.moveTo(X(p.t), Y(p.hashrate, maxH))));
+  x.lineTo(X(t1), H - P.b); x.lineTo(X(t0), H - P.b); x.closePath(); x.fillStyle = g; x.fill();
+  x.beginPath(); hist.forEach((p, i) => (i ? x.lineTo(X(p.t), Y(p.hashrate, maxH)) : x.moveTo(X(p.t), Y(p.hashrate, maxH)))); x.strokeStyle = '#3de0ff'; x.lineWidth = 2; x.stroke();
+  x.beginPath(); hist.forEach((p, i) => (i ? x.lineTo(X(p.t), Y(p.miners, maxM * 1.15)) : x.moveTo(X(p.t), Y(p.miners, maxM * 1.15)))); x.strokeStyle = '#a57cff'; x.lineWidth = 1.5; x.setLineDash([4, 4]); x.stroke(); x.setLineDash([]);
+  x.fillStyle = '#7e809d'; x.font = '11px ui-monospace,monospace';
+  $('#peak').textContent = 'peak ' + fmtHash(maxH);
+  const tl = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  x.fillText(tl(t0), P.l, H - 6); const e = tl(t1); x.fillText(e, W - P.r - x.measureText(e).width, H - 6);
+}
+
+// --- main refresh ---
+let seen = new Set(), first = true, lastInfo = null;
+async function refresh() {
+  let d;
+  try { d = await api('pool'); } catch (e) { $('#liveTag').textContent = 'OFFLINE'; $('#alert').innerHTML = `<div class="alert">The pool is not answering right now (${esc(e.message)}). Your miner keeps its shares; try again in a minute.</div>`; return; }
+  lastInfo = d;
+  $('#liveTag').textContent = 'LIVE · BLOCK ' + Number(d.height).toLocaleString();
+  const port = ((d.url || '').match(/:(\d+)$/) || [])[1] || '3334';
+  URL_ = 'stratum+tcp://' + location.hostname + ':' + port; $('#poolUrl').textContent = URL_; drawTab();
+  $('#feeTag').textContent = d.fee_percent + '% FEE';
+  $('#alert').innerHTML = d.alert ? `<div class="alert">${esc(d.alert)}</div>` : '';
+  const ef = d.round.effort || 0;
+  $('#ring').style.strokeDashoffset = 540.35 * (1 - Math.min(ef, 1));
+  $('#effort').textContent = pct(ef);
+  $('#effortSub').textContent = ef > 1 ? 'past 100%: a block is due any moment' : 'of the average work per block, since ' + (d.round.last_found ? ago(d.round.last_found) : 'the pool started');
+  $('#sHash').textContent = fmtHash(d.hashrate);
+  $('#sShare').textContent = pct(d.network_share || 0) + ' of the network';
+  $('#sMiners').textContent = d.miners; $('#sWorkers').textContent = d.workers + ' worker' + (d.workers === 1 ? '' : 's');
+  $('#sBlocks').textContent = Number(d.blocks_found).toLocaleString(); $('#sLast').textContent = d.round.last_found ? 'last ' + ago(d.round.last_found) : 'none yet';
+  $('#sExp').textContent = (d.expected_blocks_per_day || 0).toFixed(d.expected_blocks_per_day >= 10 ? 0 : 1);
+  $('#sPaid').textContent = fmtAmt(d.paid_total); $('#sPaidN').textContent = 'VYRN to ' + d.miners_paid + ' miner' + (d.miners_paid === 1 ? '' : 's');
+  $('#sNet').textContent = fmtHash(d.network_hashrate); $('#sHeight').textContent = 'difficulty ' + Number(d.network_difficulty).toPrecision(4);
+  $('#rWin').textContent = d.window_factor; $('#rFee').textContent = d.fee_percent + '%'; $('#rMin').textContent = fmtAmt(d.min_payout);
+  $('#rMat').textContent = d.maturity_blocks; const mins = Math.round(d.payout_every_seconds / 60); $('#rEvery').textContent = mins === 1 ? 'minute' : mins + ' minutes';
+  $('#howMin').textContent = fmtAmt(d.min_payout) + ' VYRN'; $('#howMat').textContent = d.maturity_blocks; $('#howWin').textContent = d.window_factor;
+  $('#blocks').innerHTML = d.blocks.slice(0, 10).map((b) => {
+    const fresh = !first && !seen.has(b.hash); seen.add(b.hash);
+    const st = b.status === 'confirmed' ? '<span class="pill ok">paid out</span>' : b.status === 'orphaned' ? '<span class="pill bad">orphaned</span>'
+      : `<div class="bar" title="${b.confirmations} of ${d.maturity_blocks} confirmations"><i style="width:${Math.min(100, (100 * b.confirmations) / d.maturity_blocks)}%"></i></div>`;
+    return `<tr class="${fresh ? 'new' : ''}"><td><a href="/explorer/#explorer/block/${esc(b.hash)}">${Number(b.height).toLocaleString()}</a></td><td>${ago(b.found)}</td><td>${pct(b.effort || 0)}</td><td class="r mono">${fmtAmt(b.reward)}</td><td>${st}</td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="empty">No blocks yet. The first one is on its way.</td></tr>';
+  first = false;
+  $('#payouts').innerHTML = d.payouts.slice(0, 10).map((p) => `<tr><td><a class="mono" href="/explorer/#explorer/address/${esc(p.to)}">${esc(short(p.to))}</a></td><td class="r mono"><a href="/explorer/#explorer/tx/${esc(p.txid)}">${fmtAmt(p.amount)}</a></td><td>${p.status === 'confirmed' ? '<span class="pill ok">confirmed</span>' : '<span class="pill wait">sending</span>'}</td></tr>`).join('')
+    || '<tr><td colspan="3" class="empty">No payouts yet.</td></tr>';
+  drawChart(d.history || []);
+  if (cur) lookup(cur, true);
+}
+
+// --- miner lookup ---
+let cur = null;
+async function lookup(a, quiet) {
+  a = (a || '').trim(); if (!a) return;
+  cur = a; stor.set('vyrion-pool-addr', a); if (location.hash !== '#miner=' + a) history.replaceState(null, '', '#miner=' + a);
+  if (!quiet) $('#miner').innerHTML = '<div class="empty">Looking up…</div>';
+  let m;
+  try { m = await api('pool/miner/' + encodeURIComponent(a)); } catch (e) { $('#miner').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const w = m.workers.map((k) => `<tr><td class="mono wk" title="${esc(k.name)}">${esc(k.name.includes('.') ? k.name.slice(k.name.indexOf('.') + 1) : '(no rig name)')}</td><td class="r">${fmtHash(k.hashrate)}</td><td class="r">${k.accepted.toLocaleString()}</td><td class="r">${k.rejected.toLocaleString()}</td><td>${ago(k.last_share)}</td></tr>`).join('');
+  const pays = m.payouts.slice(0, 8).map((p) => `<tr><td><a class="mono" href="/explorer/#explorer/tx/${esc(p.txid)}">${esc(short(p.txid, 8))}</a></td><td class="r mono">${fmtAmt(p.amount)}</td><td>${ago(p.time)}</td><td>${p.status === 'confirmed' ? '<span class="pill ok">confirmed</span>' : '<span class="pill wait">sending</span>'}</td></tr>`).join('');
+  $('#miner').innerHTML = `<div class="mstats">
+      <div class="card stat c"><div class="k">Hashrate</div><div class="v">${fmtHash(m.hashrate)}</div><div class="s">${m.workers.length} worker${m.workers.length === 1 ? '' : 's'} online</div></div>
+      <div class="card stat p"><div class="k">Round share</div><div class="v">${pct(m.window_share)}</div><div class="s">≈ ${fmtAmt(m.estimated_next_block)} VYRN next block</div></div>
+      <div class="card stat a"><div class="k">Immature</div><div class="v">${fmtAmt(m.immature)}</div><div class="s">waiting for maturity</div></div>
+      <div class="card stat g"><div class="k">Payable</div><div class="v">${fmtAmt(m.balance)}</div><div class="s">paid at ${fmtAmt(m.min_payout)} VYRN${Number(m.pending_payout) ? ' · ' + fmtAmt(m.pending_payout) + ' sending' : ''}</div></div>
+      <div class="card stat c"><div class="k">Paid</div><div class="v">${fmtAmt(m.paid)}</div><div class="s">VYRN all time</div></div></div>
+    ${w ? `<div class="tw"><table><thead><tr><th>Rig</th><th class="r">Hashrate</th><th class="r">Accepted</th><th class="r">Rejected</th><th>Last share</th></tr></thead><tbody>${w}</tbody></table></div>`
+        : '<div class="empty">No workers online for this address right now. Check the worker name is exactly your address.</div>'}
+    ${pays ? `<h3 style="margin:16px 0 6px">Payouts</h3><div class="tw"><table><thead><tr><th>Transaction</th><th class="r">Amount</th><th>When</th><th>Status</th></tr></thead><tbody>${pays}</tbody></table></div>` : ''}`;
+}
+$('#lookupForm').addEventListener('submit', (e) => { e.preventDefault(); lookup($('#addr').value); });
+const start = (location.hash.startsWith('#miner=') && decodeURIComponent(location.hash.slice(7))) || stor.get('vyrion-pool-addr');
+if (start) { $('#addr').value = start; lookup(start); }
+addEventListener('resize', () => lastInfo && drawChart(lastInfo.history || []));
+refresh(); setInterval(() => { if (!document.hidden) refresh(); }, 15000);
+</script>
+</body>
+</html>

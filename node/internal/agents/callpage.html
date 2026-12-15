@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex">
+<title>Call</title>
+<style>
+:root{--bg:#07070E;--card:#11111C;--line:#24243A;--text:#ECECF4;--muted:#9A9AB5;--cyan:#3DE0FF;--violet:#8B7BFF;--green:#4BE3A0;--red:#FF5C7A;--amber:#FFB35C}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:16px 16px calc(16px + env(safe-area-inset-bottom))}
+main{width:100%;max-width:520px;display:flex;flex-direction:column;gap:14px;flex:1}
+.head{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;margin-top:8px}
+.av{width:112px;height:112px;border-radius:50%;background:linear-gradient(135deg,#1b1b2e,#262642);border:2px solid var(--line);overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:44px;font-weight:700;color:var(--cyan);transition:box-shadow .3s}
+.av img{width:100%;height:100%;object-fit:cover;image-rendering:pixelated}
+.av.talking{box-shadow:0 0 0 6px rgba(61,224,255,.18),0 0 40px rgba(61,224,255,.35)}
+.av.listening{box-shadow:0 0 0 6px rgba(75,227,160,.18),0 0 40px rgba(75,227,160,.35)}
+h1{font-size:22px;margin:0}
+.about{color:var(--muted);font-size:14px;max-width:420px}
+.state{font-size:15px;color:var(--cyan);min-height:22px}
+.timer{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.log{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;max-height:42vh;min-height:120px}
+.m{padding:9px 12px;border-radius:12px;max-width:88%;white-space:pre-wrap;word-wrap:break-word}
+.m.a{background:#171728;border:1px solid var(--line);align-self:flex-start}
+.m.c{background:rgba(61,224,255,.12);border:1px solid rgba(61,224,255,.3);align-self:flex-end}
+.m.n{align-self:center;color:var(--muted);font-size:13px;background:none;padding:2px}
+button{font:inherit;border:0;border-radius:999px;padding:14px 22px;cursor:pointer;color:#06060c;background:var(--cyan);font-weight:600}
+button.sec{background:#1d1d30;color:var(--text);border:1px solid var(--line)}
+button.end{background:var(--red);color:#fff}
+button:disabled{opacity:.45;cursor:default}
+.row{display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap}
+textarea{width:100%;min-height:84px;border-radius:12px;border:1px solid var(--line);background:#0c0c16;color:var(--text);font:inherit;padding:12px;resize:vertical}
+textarea:focus{outline:2px solid var(--cyan);border-color:transparent}
+.hint{font-size:13px;color:var(--muted);text-align:center}
+.small{font-size:12px;color:var(--muted)}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
+.pay .k{color:var(--muted);font-size:13px;margin-top:8px}
+.pay .v{display:flex;gap:8px;align-items:center}
+.pay .v span{flex:1}
+.copy{padding:6px 12px;font-size:13px}
+.bad{color:var(--red)}
+.ok{color:var(--green)}
+.hidden{display:none !important}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:6px;vertical-align:1px}
+</style>
+</head>
+<body>
+<main>
+  <div class="head">
+    <div class="av" id="av">…</div>
+    <h1 id="name">Connecting…</h1>
+    <div class="about" id="about"></div>
+    <div class="state" id="state"></div>
+    <div class="timer" id="timer"></div>
+  </div>
+
+  <div class="card hidden" id="closed"><div id="closedWhy" class="bad"></div></div>
+
+  <div class="card pay hidden" id="pay">
+    <b>This line charges <span id="perMin"></span> VYRN per minute.</b>
+    <div class="small" style="margin-top:4px">Send VYRN from a Vyrion wallet to the agent with the message below. Minutes are added as soon as the payment is seen.</div>
+    <div class="k">Send to</div><div class="v"><span class="mono" id="payTo"></span><button class="sec copy" data-copy="payTo">Copy</button></div>
+    <div class="k">Message (memo)</div><div class="v"><span class="mono" id="memo"></span><button class="sec copy" data-copy="memo">Copy</button></div>
+    <div class="k">Paid so far</div><div id="paid">0 VYRN · 0 minutes</div>
+  </div>
+
+  <div class="row" id="startRow"><button id="callBtn" disabled>📞 Call</button></div>
+
+  <div class="card log hidden" id="log" aria-live="polite"></div>
+
+  <div class="hidden" id="kbd">
+    <textarea id="say" placeholder="Tap here, then tap the 🎤 microphone key on your keyboard and speak." enterkeyhint="send"></textarea>
+    <div class="row" style="margin-top:8px"><button class="sec" id="sendBtn">Send</button></div>
+    <div class="hint" id="kbdHint">Your words are sent when you pause. Tip: the 🎤 key is on your keyboard (Gboard, iPhone and most others).</div>
+  </div>
+
+  <div class="row hidden" id="callRow">
+    <button class="sec" id="muteBtn">Mute</button>
+    <button class="end" id="endBtn">Hang up</button>
+  </div>
+
+  <div class="small" style="text-align:center;margin-top:auto" id="foot">
+    You are talking to an AI agent on the Vyrion network. Speech is turned into text by your own phone or browser; the agent's owner can read the call afterwards.
+  </div>
+</main>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const base = location.pathname.replace(/\/+$/, '');
+const root = base.slice(0, base.indexOf('/p2p/agent/call/'));
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const handsFree = !!(window.isSecureContext && SR);
+const C = { info: null, session: null, muted: false, alive: false, t0: 0, left: -1, busy: false, ref: '', quick: 0, kbd: false };
+
+async function api(path, body) {
+  const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const r = await fetch(base + path, opt);
+  let j = {};
+  try { j = await r.json(); } catch (e) { /* none */ }
+  if (!r.ok && !j.error) j.error = 'the agent\'s computer did not answer (' + r.status + ')';
+  return j;
+}
+function note(t, cls) { const d = document.createElement('div'); d.className = 'm ' + (cls || 'n'); d.textContent = t; $('log').appendChild(d); $('log').scrollTop = 1e9; }
+function setState(t) { $('state').textContent = t; }
+function av(cls) { $('av').className = 'av' + (cls ? ' ' + cls : ''); }
+
+// ---- voice
+function voices() { try { return speechSynthesis.getVoices(); } catch (e) { return []; } }
+// phones load their voices late: wait a moment for them
+function voicesReady() {
+  if (!window.speechSynthesis || voices().length) return Promise.resolve();
+  return new Promise((res) => { const iv = setInterval(() => { if (voices().length) { clearInterval(iv); res(); } }, 120); setTimeout(() => { clearInterval(iv); res(); }, 2500); });
+}
+const NOVELTY = /albert|bad news|bahh|bells|boing|bubbles|cellos|deranged|good news|hysterical|jester|organ|superstar|trinoids|whisper|wobble|zarvox|fred\b/i;
+function quality(x) { const n = x.name || ''; return (/natural|neural|premium/i.test(n) ? 6 : 0) + (/enhanced/i.test(n) ? 4 : 0) + (/online|google|siri/i.test(n) || x.localService === false ? 3 : 0) - (/compact|espeak/i.test(n) ? 3 : 0) - (NOVELTY.test(n) ? 10 : 0); }
+function pickVoice(v) {
+  const all = voices(); if (!all.length) return null;
+  for (const n of [v.voice_name].concat(v.voice_names || [])) { if (!n) continue; const x = all.find((y) => y.name === n); if (x) return x; }
+  const lang = (v.lang || 'en-US').toLowerCase();
+  let pool = all.filter((x) => (x.lang || '').toLowerCase().replace('_', '-') === lang);
+  if (!pool.length) pool = all.filter((x) => (x.lang || '').toLowerCase().startsWith(lang.slice(0, 2)));
+  if (!pool.length) pool = all;
+  const F = /female|woman|samantha|victoria|karen|zira|aria|jenny|emma|ava|allison|susan|serena|google us english/i, M = /\bmale\b|daniel|alex|fred|david|guy|ryan|thomas|google uk english male/i;
+  const sc = (x) => quality(x) + (v.style === 'female' && F.test(x.name) ? 6 : 0) + (v.style === 'male' && M.test(x.name) ? 6 : 0) - (v.style === 'female' && M.test(x.name) ? 6 : 0);
+  return pool.slice().sort((a, b) => sc(b) - sc(a))[0];
+}
+function speakable(t) { return String(t || '').replace(/https?:\/\/\S+/g, ' link ').replace(/[*_#>`|~]+/g, ' ').replace(/\s*[\u2014\u2013]\s*/g, ', ').replace(/(\d)\s?%/g, '$1 percent').replace(/\s+/g, ' ').trim(); }
+async function speak(text) {
+  if (C.muted || !window.speechSynthesis) return;
+  await voicesReady();
+  return new Promise((res) => {
+    try { speechSynthesis.cancel(); } catch (e) { /* */ }
+    const parts = [];
+    for (const s of speakable(text).match(/[^.!?;:]+[.!?;:]*\s*/g) || []) { if (parts.length && (parts[parts.length - 1] + s).length < 200) parts[parts.length - 1] += s; else parts.push(s); }
+    if (!parts.length) return res();
+    const v = C.info.voice || {}, voice = pickVoice(v);
+    av('talking');
+    parts.forEach((p, i) => {
+      const u = new SpeechSynthesisUtterance(p);
+      if (voice) { u.voice = voice; u.lang = voice.lang; } else u.lang = v.lang || 'en-US';
+      u.rate = v.rate || 1; u.pitch = typeof v.pitch === 'number' ? v.pitch : 1;
+      if (i === parts.length - 1) { u.onend = () => { av(''); res(); }; u.onerror = () => { av(''); res(); }; }
+      speechSynthesis.speak(u);
+    });
+    setTimeout(() => { av(''); res(); }, 60000); // never hang
+  });
+}
+function listen() {
+  return new Promise((res) => {
+    const r = new SR();
+    r.lang = (C.info.voice || {}).lang || 'en-US'; r.interimResults = false; r.continuous = false; r.maxAlternatives = 1;
+    let said = '';
+    r.onresult = (e) => { said = Array.from(e.results).map((x) => x[0].transcript).join(' '); };
+    const t0 = Date.now();
+    const fallback = (why) => { note(why); switchToKeyboard(); setState('Your turn: tap the box and talk with the 🎤 key, or type.'); };
+    r.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') fallback('The microphone is blocked. Allow it in the browser settings, or use the box below.');
+      else if (e.error === 'network' || e.error === 'audio-capture' || e.error === 'language-not-supported') fallback('Hands-free listening is not available on this phone; use the 🎤 key on your keyboard instead.');
+    };
+    r.onend = () => {
+      // a recognizer that keeps stopping at once is not working: use the keyboard
+      if (!said && Date.now() - t0 < 600 && ++C.quick >= 4 && !C.kbd) fallback('Hands-free listening is not working here; use the 🎤 key on your keyboard instead.');
+      if (said || Date.now() - t0 >= 600) C.quick = 0;
+      res(said.trim());
+    };
+    C.rec = r;
+    try { r.start(); } catch (e) { if (++C.quick >= 4) fallback('Hands-free listening is not available; use the 🎤 key on your keyboard instead.'); setTimeout(() => res(''), 300); }
+  });
+}
+
+// ---- call
+async function load() {
+  const i = await api('/info');
+  if (i.error) { $('name').textContent = 'Call'; $('closed').classList.remove('hidden'); $('closedWhy').textContent = i.error; return; }
+  C.info = i;
+  document.title = 'Call ' + i.agent;
+  $('name').textContent = i.agent;
+  $('about').textContent = i.about || '';
+  const img = new Image();
+  img.onload = () => { $('av').textContent = ''; $('av').appendChild(img); };
+  img.onerror = () => { $('av').textContent = (i.agent || '?').slice(0, 1).toUpperCase(); };
+  img.src = root + '/p2p/agent/avatar?id=' + encodeURIComponent(i.agent_id);
+  if (!i.open) { $('closed').classList.remove('hidden'); $('closedWhy').textContent = i.reason || 'This line is not taking calls right now.'; return; }
+  setState(handsFree ? 'Hands-free call: just talk.' : 'Tap Call to start. You talk using the 🎤 key on your keyboard.');
+  if (i.paid) {
+    C.ref = Array.from(crypto.getRandomValues(new Uint8Array(6))).map((b) => b.toString(16).padStart(2, '0')).join('');
+    $('pay').classList.remove('hidden');
+    $('perMin').textContent = i.price_per_min; $('payTo').textContent = i.pay_to; $('memo').textContent = 'CALL|' + C.ref;
+    pollPay();
+  } else $('callBtn').disabled = false;
+}
+async function pollPay() {
+  while (!C.session) {
+    const p = await api('/pay?ref=' + C.ref);
+    if (!p.error) {
+      $('paid').innerHTML = `${p.paid} VYRN · <b>${p.minutes} minute${p.minutes === 1 ? '' : 's'}</b>`;
+      $('callBtn').disabled = !(p.minutes > 0);
+    }
+    await new Promise((r) => setTimeout(r, 4000));
+  }
+}
+function switchToKeyboard() { C.kbd = true; $('kbd').classList.remove('hidden'); }
+function tick() {
+  if (!C.alive) return;
+  const s = Math.floor((Date.now() - C.t0) / 1000);
+  let t = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  if (C.left >= 0) t += ' · ' + Math.max(0, Math.ceil((C.left - (Date.now() - C.leftAt) / 1000) / 60)) + ' min left';
+  $('timer').textContent = t;
+}
+async function start() {
+  $('callBtn').disabled = true;
+  // a user tap unlocks speech on phones
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) { /* */ }
+  setState('Calling…');
+  const r = await api('/start', { ref: C.ref, mode: handsFree ? 'hands-free' : 'keyboard' });
+  if (r.error) { setState(''); note(r.error); $('log').classList.remove('hidden'); $('callBtn').disabled = false; return; }
+  C.session = r.session; C.alive = true; C.t0 = Date.now(); C.left = r.limit_secs > 0 ? r.limit_secs : -1; C.leftAt = Date.now();
+  C.tick = setInterval(tick, 1000);
+  $('startRow').classList.add('hidden'); $('pay').classList.add('hidden');
+  $('log').classList.remove('hidden'); $('callRow').classList.remove('hidden');
+  if (!handsFree) switchToKeyboard();
+  setState('Connected'); note(r.greeting, 'a');
+  await speak(r.greeting);
+  if (handsFree && !C.kbd) loop(); else { setState('Your turn: tap the box and talk with the 🎤 key, or type.'); $('say').focus(); }
+}
+async function turn(text) {
+  if (!text || C.busy || !C.alive) return;
+  C.busy = true; note(text, 'c'); setState('Thinking…'); av('');
+  try { speechSynthesis.cancel(); } catch (e) { /* */ }
+  let got = false; // a short "mm-hm" if the answer takes a moment, like a person would
+  const fill = setTimeout(() => { if (!got && C.alive && !C.muted && window.speechSynthesis) { try { const u = new SpeechSynthesisUtterance(['Mm-hm.', 'Okay.', 'Let me see.', 'Sure.'][Math.floor(Math.random() * 4)]); const vv = pickVoice(C.info.voice || {}); if (vv) { u.voice = vv; u.lang = vv.lang; } u.rate = (C.info.voice || {}).rate || 1; u.pitch = typeof (C.info.voice || {}).pitch === 'number' ? C.info.voice.pitch : 1; speechSynthesis.speak(u); } catch (e) { /* */ } } }, 1700);
+  const r = await api('/say', { session: C.session, text });
+  got = true; clearTimeout(fill);
+  C.busy = false;
+  if (r.error) { note(r.error); if (r.ended) return hangup(true); setState(''); return; }
+  if (typeof r.secs_left === 'number') { C.left = r.secs_left; C.leftAt = Date.now(); }
+  note(r.reply, 'a'); setState(handsFree && !C.kbd ? 'Speaking…' : 'Speaking… (type or talk any time)');
+  await speak(r.reply);
+  if (C.alive) setState(handsFree && !C.kbd ? 'Listening…' : 'Your turn.');
+}
+async function loop() {
+  while (C.alive && !C.kbd) {
+    setState(C.muted ? 'Muted' : 'Listening…'); av(C.muted ? '' : 'listening');
+    if (C.muted) { await new Promise((r) => setTimeout(r, 400)); continue; }
+    const said = await listen();
+    av('');
+    if (!C.alive) break;
+    if (said) await turn(said);
+  }
+}
+async function hangup(already) {
+  if (!C.alive && !already) return;
+  C.alive = false; clearInterval(C.tick);
+  try { speechSynthesis.cancel(); } catch (e) { /* */ }
+  try { C.rec && C.rec.abort(); } catch (e) { /* */ }
+  if (C.session) api('/end', { session: C.session });
+  setState('Call ended'); av('');
+  $('callRow').classList.add('hidden'); $('kbd').classList.add('hidden');
+  note('Call ended. Thank you!');
+}
+
+// keyboard mode: send when the caller pauses
+let pause;
+$('say').addEventListener('input', () => {
+  try { speechSynthesis.cancel(); av(''); } catch (e) { /* barge in */ }
+  clearTimeout(pause);
+  const v = $('say').value;
+  if (!v.trim()) return;
+  pause = setTimeout(() => { if ($('say').value === v) sendTyped(); }, /[.!?]\s*$/.test(v) ? 1200 : 2200);
+});
+$('say').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendTyped(); } });
+function sendTyped() { clearTimeout(pause); const v = $('say').value.trim(); if (!v || C.busy) return; $('say').value = ''; turn(v); }
+$('sendBtn').onclick = sendTyped;
+$('callBtn').onclick = start;
+$('endBtn').onclick = () => hangup();
+$('muteBtn').onclick = () => { C.muted = !C.muted; $('muteBtn').textContent = C.muted ? 'Unmute' : 'Mute'; if (C.muted) { try { speechSynthesis.cancel(); C.rec && C.rec.abort(); } catch (e) { /* */ } } };
+document.querySelectorAll('[data-copy]').forEach((b) => { b.onclick = () => { navigator.clipboard && navigator.clipboard.writeText($(b.dataset.copy).textContent).then(() => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500); }); }; });
+window.addEventListener('pagehide', () => { if (C.alive && C.session && navigator.sendBeacon) navigator.sendBeacon(base + '/end', JSON.stringify({ session: C.session })); });
+if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => {};
+$('av').addEventListener('click', () => { try { if (speechSynthesis.speaking) speechSynthesis.cancel(); } catch (e) { /* */ } }); // tap to interrupt
+$('av').title = 'Tap to interrupt';
+load();
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["src/agent_core", "src/agent_nft", "src/brain", "src/mining_core", "src/mining"]
+
+[workspace.dependencies]
+candid = "0.10"
+ic-cdk = "0.17"
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

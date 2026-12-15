@@ -1,0 +1,44 @@
+{
+  "canisters": {
+    "mining": {
+      "type": "rust",
+      "package": "mining",
+      "candid": "src/mining/mining.did"
+    },
+    "vyrn_ledger": {
+      "type": "custom",
+      "candid": "wasm/ledger.did",
+      "wasm": "wasm/ic-icrc1-ledger.wasm.gz"
+    },
+    "vyrn_index": {
+      "type": "custom",
+      "candid": "wasm/index-ng.did",
+      "wasm": "wasm/ic-icrc1-index-ng.wasm.gz",
+      "dependencies": [
+        "vyrn_ledger"
+      ]
+    },
+    "brain": {
+      "type": "rust",
+      "package": "brain",
+      "candid": "src/brain/brain.did"
+    },
+    "agent_nft": {
+      "type": "rust",
+      "package": "agent_nft",
+      "candid": "src/agent_nft/agent_nft.did",
+      "dependencies": [
+        "vyrn_ledger",
+        "brain"
+      ]
+    }
+  },
+  "defaults": {
+    "build": {
+      "args": "",
+      "packtool": ""
+    }
+  },
+  "output_env_file": ".env",
+  "version": 1
+}

@@ -1,0 +1,130 @@
+# vyrion.conf — copy to ~/.vyrion/vyrion.conf (or /var/lib/vyrion/vyrion.conf for systemd).
+# Every setting can also be passed as a flag: vyriond -role=miner
+
+# ---- Network --------------------------------------------------------------------
+# main (the default: mainnet, live since 24 Nov 2026), test (public testnet,
+# coins have no value) or regtest (private, instant blocks for development).
+network=main
+
+# ---- Hash mining (Scrypt, like Litecoin/Dogecoin) ----------------------------------
+# Built-in Stratum server: point any Scrypt miner at this node, e.g.
+#   minerd -a scrypt -o stratum+tcp://<this-node>:3333 -u <your Vyrion address> -p x
+# The worker name is your payout address (a ".rig1" suffix is allowed).
+stratum=1
+stratumbind=0.0.0.0
+#stratumport=3333
+# Starting share difficulty; each miner is then adjusted automatically.
+stratumdiff=0.01
+# Built-in CPU miner (or start it from the wallet's Mining page / setgenerate).
+gen=0
+#genproclimit=0
+#mineaddress=<your Vyrion address>
+# Built-in GPU miner (OpenCL; needs only your graphics driver). Usually started
+# from the wallet's Mining page, which remembers your choice across restarts.
+#gpumine=1
+#gpudevices=all          # or GPU numbers from `vyrion-cli listgpus`, e.g. 0,1
+#gpuintensity=balanced   # low (desktop stays smooth) | balanced | max
+
+# ---- Proof-of-Inference role (AI work; preview) -------------------------------------
+# miner     : serves AI inference for agents, earns VYRN for verified work
+# validator : spot-checks miners, reports work to the mining contract
+# full      : relays peers, no mining
+role=miner
+
+# ICP principal you registered on the mining canister (rewards are paid here).
+#principal=xxxxx-xxxxx-xxxxx-xxxxx-cai
+
+# ---- P2P ----------------------------------------------------------------------
+listen=0.0.0.0:9737
+# How other nodes reach you (public IP or DNS name).
+# Built-in seed node(s) are always contacted so a new node joins the real
+# chain with no setup (seeds=0 to turn off). addnode= adds more peers.
+seeds=1
+# Mining waits until the node has reached the network and caught up, so
+# nobody mines a separate chain by accident. Only the very first node of a
+# network (with no peers yet) needs this:
+#mineoffline=1
+#externalurl=http://203.0.113.5:9737
+# Not needed behind a home router: the node asks the router to open its port
+# (UPnP / NAT-PMP), checks with a peer that it is reachable, and otherwise
+# keeps an outbound connection to a relay node so its agents can still be
+# called from anywhere. `vyrion-cli getnetworkreach` shows which one is used.
+upnp=1
+# relay=auto | 0 (never) | http://<relay-node>:9737 (use this one)
+relay=auto
+# Publicly reachable nodes relay for nodes behind NAT (agent requests only).
+relayserve=1
+relaymax=64
+# Seed peers (repeat the line for more).
+#addnode=http://vyrionnet.com:9737   (built-in seeds are used anyway; add extra peers here)
+#addnode=http://seed2.vyrion.network:9737
+maxpeers=64
+
+# ---- RPC (local control; vyrion-cli uses the .cookie file automatically) -----
+rpcbind=127.0.0.1
+rpcport=9736
+# Only needed for remote RPC access (and then use a firewall/VPN):
+#rpcuser=vyrion
+#rpcpassword=change-me-to-something-long
+
+# ---- Public block explorer and API (for a website, e.g. vyrionnet.com) ---------
+# A separate read-only web server: blocks, transactions, addresses, Vyrion World
+# and a REST API at /api/v1 (for exchanges and mobile wallets). It cannot reach
+# the wallet. Keep it on 127.0.0.1 behind a reverse proxy that adds https
+# (the VPS installer sets up Caddy for this).
+#explorer=1
+#explorerbind=127.0.0.1:8080
+
+# ---- Model ----------------------------------------------------------------------
+# llama.cpp server running the network model, e.g.:
+#   llama-server -m llama-3.1-8b-instruct-q8_0.gguf --port 8080
+modelbackend=llamacpp
+modelurl=http://127.0.0.1:8080
+# Must match the network's model exactly (validators reject other models).
+modelid=llama-3.1-8b-instruct-q8_0
+
+# ---- Proof-of-Inference epochs (preview) ------------------------------------------
+#genesisunix=0
+epochsecs=3600
+
+# ---- Validators -------------------------------------------------------------------
+# Share of each miner's jobs spot-checked per epoch, and positions per job.
+samplerate=0.02
+spotchecks=3
+# Where reports go: dfx (mining canister), file (datadir/reports), none.
+chain=file
+#dfxcanister=<mining canister id>
+#dfxnetwork=ic
+#dfxidentity=validator
+
+# ---- Logging -------------------------------------------------------------------------
+#logfile=/var/log/vyrion/debug.log
+printtoconsole=1
+
+# ---- Fees --------------------------------------------------------------------------
+# Fees are a market: miners take the highest fee rate first. Rates are in VYRN
+# per kB (a plain transfer is ~150 bytes).
+# Lowest rate this node relays and mines (0.0001 VYRN/kB = 10 base units/byte):
+minrelaytxfee=0.0001
+# Wallet fee rate; 0 = automatic (estimatesmartfee for the next 2 blocks):
+paytxfee=0
+# Hash locks (from block 27,500): the wallet refuses one lock above this many
+# VYRN unless createlock is given allow_large=true (0 = default 1000):
+#lockmaxamount=1000
+
+# Atomic swaps with Dogecoin (Wallet -> Atomic Swap). The wallet uses a public
+# Dogecoin data service; it signs locally and checks everything it is shown.
+# Default: BlockCypher (free tier ~100 requests/hour). A token raises the limit;
+# dogeapi= points at a Blockbook server instead (e.g. your own).
+#dogeapitoken=
+#dogeapi=https://blockbook.example.org
+
+# Shared mining pool (PPLNS) on its own Stratum port, next to solo Stratum.
+# Blocks pay the pool, which pays miners from poolminpayout VYRN after
+# maturity; poolfee percent goes to poolfeeaddress (default: dev fund).
+# The pool key is <datadir>/pool/pool.key: back it up.
+#pool=1
+#poolport=3334
+#poolfee=1
+#poolminpayout=1
+#poolpayinterval=10

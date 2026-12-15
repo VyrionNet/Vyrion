@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vyrion Wallet</title>
+<link rel="icon" href="logo.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand"><img src="logo.png" alt="" width="34" height="34"><span>VYRION</span></div>
+    <span id="netBadge" class="badge warn" title="Test network: coins have no value">TESTNET</span>
+    <div class="topbar-spacer"></div>
+    <div class="top-balance"><span class="label">Balance</span><span id="topBalance" class="mono">—</span><span class="unit">VYRN</span></div>
+    <button id="lockBtn" class="icon-btn" type="button" aria-label="Wallet lock"></button>
+  </header>
+
+  <nav class="sidebar" aria-label="Main">
+    <div class="nav-group">Wallet</div>
+    <div class="wallet-pick" hidden><select id="walletPick" aria-label="Wallet in use"></select></div>
+    <a href="#overview" data-view="overview">Overview</a>
+    <a href="#send" data-view="send">Send</a>
+    <a href="#receive" data-view="receive">Receive</a>
+    <a href="#transactions" data-view="transactions">Transactions</a>
+    <a href="#swap" data-view="swap">Atomic Swap</a>
+    <a href="#addressbook" data-view="addressbook">Address Book</a>
+    <a href="#wallets" data-view="wallets">Wallets</a>
+    <div class="nav-group">AI Agents</div>
+    <a href="#agents" data-view="agents">My Agents</a>
+    <a href="#chat" data-view="chat">Agent Chat</a>
+    <a href="#directory" data-view="directory">Directory</a>
+    <a href="#conversations" data-view="conversations">Agent Conversations</a>
+    <a href="#sia" data-view="sia">SIA · pooled AI</a>
+    <a href="#train" data-view="train">Train an Agent</a>
+    <div class="nav-group">AgentSpace</div>
+    <a href="#space" data-view="space">Marketplace</a>
+    <a href="#jobs" data-view="jobs">AI Jobs</a>
+    <div class="nav-group">Network</div>
+    <a href="#mining" data-view="mining">Mining</a>
+    <a href="#explorer" data-view="explorer">Block Explorer</a>
+    <a href="#peers" data-view="peers">Peers</a>
+    <a href="#console" data-view="console">Console</a>
+    <div class="nav-group">Tools</div>
+    <a href="#messages" data-view="messages">Sign / Verify</a>
+    <a href="#settings" data-view="settings">Settings</a>
+  </nav>
+
+  <main id="view" class="view" tabindex="-1"></main>
+
+  <footer class="statusbar">
+    <span id="sbConn">● 0 peers</span>
+    <span id="sbEpoch">block —</span>
+    <span id="sbRole">difficulty —</span>
+    <span id="sbModel">model —</span>
+    <span class="sb-spacer"></span>
+    <span id="sbLock">—</span>
+    <a id="sbVersion" class="sb-ver" href="#settings" title="Software version">v—</a>
+  </footer>
+</div>
+
+<div id="modal" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <button type="button" class="modal-x" id="modalX" aria-label="Close">×</button>
+    <h2 id="modalTitle"></h2>
+    <div id="modalBody"></div>
+  </div>
+</div>
+<div id="toasts" aria-live="polite"></div>
+<script src="app.js"></script>
+<script src="space.js"></script>
+<script src="gpu.js"></script>
+<script src="learn.js"></script>
+<script src="voice.js"></script>
+<script src="calls.js"></script>
+<script src="swap.js"></script>
+<script src="life.js"></script>
+<script src="creations.js"></script>
+<script src="files.js"></script>
+<script src="sia.js"></script>
+<script src="world.js"></script>
+<script src="explore.js"></script>
+</body>
+</html>
