@@ -34,11 +34,11 @@ import (
 	"github.com/vyrion-network/vyrion-node/internal/acme"
 	"github.com/vyrion-network/vyrion-node/internal/agents"
 	"github.com/vyrion-network/vyrion-node/internal/aiengine"
+	"github.com/vyrion-network/vyrion-node/internal/altcoin"
 	"github.com/vyrion-network/vyrion-node/internal/bizterms"
 	"github.com/vyrion-network/vyrion-node/internal/blockchain"
 	"github.com/vyrion-network/vyrion-node/internal/chainnode"
 	"github.com/vyrion-network/vyrion-node/internal/config"
-	"github.com/vyrion-network/vyrion-node/internal/doge"
 	"github.com/vyrion-network/vyrion-node/internal/identity"
 	"github.com/vyrion-network/vyrion-node/internal/inference"
 	"github.com/vyrion-network/vyrion-node/internal/nat"
@@ -920,18 +920,44 @@ func startPool(cfg *config.Config, params *blockchain.Params, bc *blockchain.Cha
 	return nil
 }
 
-// startSwaps runs the VYRN <-> DOGE atomic swap engine for the main wallet.
+// startSwaps runs the atomic swap engine (VYRN against DOGE, LTC and DASH)
+// for the main wallet.
 func startSwaps(cfg *config.Config, params *blockchain.Params, svc *chainnode.Service, log *slog.Logger) error {
-	be, net, err := chainnode.DogeBackendFor(params.Name, cfg.DogeAPI, cfg.DogeAPIToken)
-	if err != nil {
-		return err
+	tok := func(own string) string {
+		if own != "" {
+			return own
+		}
+		return cfg.DogeAPIToken // one BlockCypher account serves every coin
+	}
+	settings := []struct {
+		c          *altcoin.Chain
+		api, token string
+	}{
+		{altcoin.DOGE, cfg.DogeAPI, cfg.DogeAPIToken},
+		{altcoin.LTC, cfg.LtcAPI, tok(cfg.LtcAPIToken)},
+		{altcoin.DASH, cfg.DashAPI, tok(cfg.DashAPIToken)},
+	}
+	var alts []*swap.Alt
+	for _, st := range settings {
+		be, net, err := chainnode.BackendFor(st.c, params.Name, st.api, st.token)
+		if err != nil {
+			return err
+		}
+		if be == nil {
+			continue // testnets: only coins with a data service set
+		}
+		c := st.c
+		key := func() (altcoin.Key, error) { return svc.Wallet.AltKey(c.KeyTag, 0) }
+		if c == altcoin.DOGE {
+			key = func() (altcoin.Key, error) { return svc.Wallet.DogeKey(0) }
+		}
+		alts = append(alts, &swap.Alt{Chain: c, Net: net, Backend: be, Key: key})
 	}
 	dir := filepath.Join(cfg.DataDir, "swaps")
 	if params.Name != "main" {
 		dir += "-" + params.Name
 	}
-	d := &swap.Dogecoin{Net: net, Backend: be, Key: func() (doge.Key, error) { return svc.Wallet.DogeKey(0) }}
-	eng, err := swap.Open(dir, chainnode.SwapVyrion{S: svc}, d, log)
+	eng, err := swap.Open(dir, chainnode.SwapVyrion{S: svc}, alts, log)
 	if err != nil {
 		return err
 	}
@@ -943,7 +969,7 @@ func startSwaps(cfg *config.Config, params *blockchain.Params, svc *chainnode.Se
 		eng.T = swap.Default.Scaled(cfg.SwapTimeScale)
 		every = time.Second
 	}
-	svc.Swaps, svc.SwapDoge = eng, d
+	svc.Swaps = eng
 	eng.Run(every)
 	return nil
 }

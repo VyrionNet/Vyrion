@@ -347,3 +347,13 @@ body.ex-on{overflow:hidden}
 .swhow{padding-left:18px;margin:0 0 10px}.swhow li{margin:6px 0}
 .swlog{margin-top:10px;max-height:220px;overflow:auto;border-top:1px solid var(--line);padding-top:8px}.swlog div{margin:3px 0}
 @media (max-width:820px){.swap-acts{grid-template-columns:1fr}}
+
+/* swaps: coin picker and coin rows (0.22.3) */
+.swc.l{color:#C5D3E8;background:rgba(197,211,232,.12)}.swc.s{color:#4DA3FF;background:rgba(77,163,255,.12)}
+.swpick{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 14px}
+.swpk{display:inline-flex;align-items:center;gap:8px;padding:7px 12px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--text);cursor:pointer;font:inherit}
+.swpk:hover{border-color:var(--cyan)}.swpk.on{border-color:var(--cyan);background:rgba(61,224,255,.08)}
+.swpk span{font-size:13px}
+.swrow{padding:10px 0;border-top:1px solid var(--line)}.swrow:first-of-type{border-top:0}
+.swrow-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.swbal{margin-left:auto}
+.swrow-a{display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap}.swrow-a .addr{flex:1 1 220px;min-width:0;word-break:break-all}

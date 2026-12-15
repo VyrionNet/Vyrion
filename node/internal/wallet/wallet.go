@@ -23,7 +23,7 @@ import (
 
 	"github.com/vyrion-network/vyrion-node/internal/safefile"
 
-	"github.com/vyrion-network/vyrion-node/internal/doge"
+	"github.com/vyrion-network/vyrion-node/internal/altcoin"
 )
 
 const (
@@ -480,11 +480,22 @@ func (w *Wallet) FindLockSecret(h [32]byte) (idx uint32, secret [32]byte, ok boo
 
 // DogeKey is the wallet's Dogecoin key #i (atomic swaps), derived from the
 // seed so the wallet backup recovers it too. Needs the wallet unlocked.
-func (w *Wallet) DogeKey(i uint32) (doge.Key, error) {
+func (w *Wallet) DogeKey(i uint32) (altcoin.Key, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.lockedLocked() {
-		return doge.Key{}, ErrLocked
+		return altcoin.Key{}, ErrLocked
 	}
-	return doge.KeyFromSeed(w.seed, i)
+	return altcoin.KeyFromSeed(w.seed, i)
+}
+
+// AltKey is the wallet's key #i for another swap coin (its Chain.KeyTag),
+// derived from the seed like DogeKey. Needs the wallet unlocked.
+func (w *Wallet) AltKey(tag string, i uint32) (altcoin.Key, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.lockedLocked() {
+		return altcoin.Key{}, ErrLocked
+	}
+	return altcoin.KeyFromSeedTag(w.seed, tag, i)
 }

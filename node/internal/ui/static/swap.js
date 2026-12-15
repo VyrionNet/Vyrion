@@ -1,11 +1,18 @@
-/* Atomic swaps VYRN <-> DOGE: a guided page. Two copy-paste codes, then the
-   wallets do the rest; everything shown here comes from the node (swap*,
-   doge* RPCs). All dynamic text goes through esc(). */
+/* Atomic swaps of VYRN against Dogecoin, Litecoin and Dash: a guided page.
+   Two copy-paste codes, then the wallets do the rest; everything shown here
+   comes from the node (swap*, coininfo, coinsend RPCs). All dynamic text
+   goes through esc(). */
 'use strict';
 
-const SW = { flow: null, timer: null, open: new Set() };
+const SW = { flow: null, timer: null, open: new Set(), coin: 'DOGE', coins: [] };
+const SW_NAMES = { DOGE: 'Dogecoin', LTC: 'Litecoin', DASH: 'Dash', VYRN: 'Vyrion' };
+const SW_EG = { DOGE: ['100', '250'], LTC: ['100', '0.8'], DASH: ['100', '2.5'] };
+try { const c = localStorage.getItem('vyrion.swapcoin'); if (SW_NAMES[c] && c !== 'VYRN') SW.coin = c; } catch (e) { /* storage off */ }
 
-function swCoin(c) { return c === 'VYRN' ? '<b class="swc v">VYRN</b>' : '<b class="swc d">DOGE</b>'; }
+function swCoin(c) {
+  const k = { VYRN: 'v', DOGE: 'd', LTC: 'l', DASH: 's' }[c] || 'd';
+  return `<b class="swc ${k}">${esc(c)}</b>`;
+}
 function swWhen(unix) { if (!unix) return '—'; const d = new Date(unix * 1000); return d.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }); }
 function swLeft(unix) {
   const s = Math.round(unix - Date.now() / 1000);
@@ -13,24 +20,25 @@ function swLeft(unix) {
   if (s < 3600) return Math.ceil(s / 60) + ' min';
   return (s / 3600).toFixed(s < 36000 ? 1 : 0) + ' h';
 }
+function swInfo(t) { return SW.coins.find((c) => c.coin === t); }
 
 views.swap = async () => {
   clearInterval(SW.timer);
-  let doge = null, dogeErr = '';
-  try { doge = await api('dogeinfo'); } catch (e) { dogeErr = e.message; }
+  let err = '';
+  try { SW.coins = await api('coininfo'); } catch (e) { err = e.message; SW.coins = []; }
+  if (SW.coins.length && !swInfo(SW.coin)) SW.coin = SW.coins[0].coin;
   view.innerHTML = `
-    <h1>Atomic Swap <span class="pill">VYRN ⇄ DOGE</span></h1>
+    <h1>Atomic Swap <span class="pill">VYRN ⇄ DOGE · LTC · DASH</span></h1>
     <p class="sub">Trade directly with another person. No exchange holds your coins: both sides lock their coins on their own chains, and either both trades go through or both sides get their coins back automatically.</p>
-    ${dogeErr ? `<div class="card swarn"><b>Swaps are not available right now.</b> ${esc(dogeErr)}</div>` : ''}
+    ${err ? `<div class="card swarn"><b>Swaps are not available right now.</b> ${esc(err)}</div>` : ''}
     ${S.wallet && S.wallet.locked ? '<div class="card swarn"><b>Unlock your wallet.</b> Swaps need it unlocked to lock, claim and refund, and the wallet should stay open until a swap finishes.</div>' : ''}
-    <div class="swap-acts">
-      <button class="card swap-act" data-act="swSell" type="button"><span class="swi">${swCoin('VYRN')} → ${swCoin('DOGE')}</span><h3>Sell VYRN for DOGE</h3><p class="small muted">Make an offer: you give VYRN, you get DOGE.</p></button>
-      <button class="card swap-act" data-act="swBuy" type="button"><span class="swi">${swCoin('DOGE')} → ${swCoin('VYRN')}</span><h3>Buy VYRN with DOGE</h3><p class="small muted">Make an offer: you give DOGE, you get VYRN.</p></button>
-      <button class="card swap-act" data-act="swCode" type="button"><span class="swi">⧉</span><h3>I have a code</h3><p class="small muted">Paste an offer someone sent you, or the accept code for your offer.</p></button>
+    <div class="swpick" role="radiogroup" aria-label="Coin to trade VYRN with"><span class="small muted">Trade VYRN with</span>
+      ${SW.coins.map((c) => `<button type="button" role="radio" aria-checked="${c.coin === SW.coin}" class="swpk ${c.coin === SW.coin ? 'on' : ''}" data-act="swPick" data-coin="${esc(c.coin)}">${swCoin(c.coin)} <span>${esc(c.name)}</span></button>`).join('')}
     </div>
+    <div class="swap-acts" id="swActs">${actsHTML()}</div>
     <div id="swFlow"></div>
     <div class="grid cols-2" style="margin-top:16px">
-      <div class="card" id="swDoge">${dogeCard(doge, dogeErr)}</div>
+      <div class="card" id="swCoins">${coinsCard()}</div>
       <div class="card"><h2>How it works</h2>
         <ol class="swhow">
           <li><b>Agree.</b> One person makes an offer and sends the <i>offer code</i>; the other accepts and sends back an <i>accept code</i>.</li>
@@ -38,7 +46,7 @@ views.swap = async () => {
           <li><b>The other side locks second,</b> after the first lock has enough confirmations.</li>
           <li><b>Claims.</b> The maker claims, which reveals the secret; the other wallet sees it and claims too. Done.</li>
         </ol>
-        <p class="small muted">If someone stops halfway, nobody can take your coins: each lock has a deadline (12 or 26 hours) after which it returns to its owner. Keep your wallet open and unlocked until your swap shows <i>Done</i>. Network fees: a small VYRN fee and about 0.2–0.4 DOGE per Dogecoin transaction.</p>
+        <p class="small muted">If someone stops halfway, nobody can take your coins: each lock has a deadline (12 or 26 hours) after which it returns to its owner. Keep your wallet open and unlocked until your swap shows <i>Done</i>. Each chain charges a small network fee.</p>
       </div>
     </div>
     <h2 style="margin-top:22px">Your swaps</h2>
@@ -48,18 +56,25 @@ views.swap = async () => {
   SW.timer = setInterval(() => { if (current === 'swap' && !document.hidden) swRefresh(); else if (current !== 'swap') clearInterval(SW.timer); }, 5000);
 };
 
-function dogeCard(d, err) {
-  if (!d) return `<h2>Your Dogecoin</h2><div class="muted small">${esc(err || 'Not available')}</div>`;
-  return `<h2>Your Dogecoin</h2>
-    <p class="small muted" style="margin-top:0">This wallet's Dogecoin address, made from your recovery phrase (your backup covers it). Send DOGE here to sell it in a swap; DOGE you buy arrives here.</p>
-    <div class="kv"><span class="muted">Address</span><span class="addr">${esc(d.address)} <button class="btn small" data-act="copy" data-text="${esc(d.address)}">Copy</button></span>
-    <span class="muted">Balance</span><span class="mono">${esc(d.balance)} DOGE${Number(d.pending) ? ` <span class="pill warn">+${esc(d.pending)} pending</span>` : ''}</span>
-    <span class="muted">Data from</span><span class="small">${esc(d.service)}${d.error ? ` <span class="pill warn">${esc(d.error)}</span>` : ''}</span></div>
-    <details style="margin-top:10px"><summary class="small">Send DOGE out</summary>
-      <label for="dsTo">To Dogecoin address</label><input id="dsTo" type="text" placeholder="D…" spellcheck="false">
-      <label for="dsAmt">Amount (DOGE)</label><input id="dsAmt" type="text" inputmode="decimal" placeholder="0">
-      <div class="row end" style="margin-top:10px"><button class="btn" data-act="dogeSend" type="button">Send DOGE</button></div>
-    </details>`;
+function actsHTML() {
+  const c = SW.coin;
+  return `<button class="card swap-act" data-act="swSell" type="button"${SW.coins.length ? '' : ' disabled'}><span class="swi">${swCoin('VYRN')} → ${swCoin(c)}</span><h3>Sell VYRN for ${esc(c)}</h3><p class="small muted">Make an offer: you give VYRN, you get ${esc(SW_NAMES[c])}.</p></button>
+      <button class="card swap-act" data-act="swBuy" type="button"${SW.coins.length ? '' : ' disabled'}><span class="swi">${swCoin(c)} → ${swCoin('VYRN')}</span><h3>Buy VYRN with ${esc(c)}</h3><p class="small muted">Make an offer: you give ${esc(SW_NAMES[c])}, you get VYRN.</p></button>
+      <button class="card swap-act" data-act="swCode" type="button"><span class="swi">⧉</span><h3>I have a code</h3><p class="small muted">Paste an offer someone sent you (any coin), or the accept code for your offer.</p></button>`;
+}
+
+function coinsCard() {
+  if (!SW.coins.length) return '<h2>Your coins</h2><div class="muted small">Not available</div>';
+  return `<h2>Your coins</h2>
+    <p class="small muted" style="margin-top:0">This wallet's own address on each chain, made from your recovery phrase (your backup covers them). Send coins here to sell them in a swap; coins you buy arrive here.</p>
+    ${SW.coins.map((c) => `<div class="swrow">
+      <div class="swrow-h">${swCoin(c.coin)} <b>${esc(c.name)}</b>
+        <span class="mono swbal">${esc(c.balance)} ${esc(c.coin)}${Number(c.pending) ? ` <span class="pill warn">+${esc(c.pending)} pending</span>` : ''}</span></div>
+      <div class="swrow-a"><span class="addr small">${esc(c.address || '—')}</span>
+        ${c.address ? `<button class="btn small" data-act="copy" data-text="${esc(c.address)}" type="button">Copy</button><button class="btn small" data-act="coinSend" data-coin="${esc(c.coin)}" type="button">Send</button>` : ''}</div>
+      ${c.error ? `<div class="small" style="color:var(--amber)">${esc(c.error)}</div>` : ''}
+    </div>`).join('')}
+    <p class="small dim" style="margin-bottom:0">Data from ${esc([...new Set(SW.coins.map((c) => c.service))].join(', '))}.</p>`;
 }
 
 async function swRefresh() {
@@ -83,7 +98,7 @@ function swCard(s) {
   }
   const open = SW.open.has(s.id);
   return `<div class="card swcard ${s.done ? 'done' : ''}">
-    <div class="row" style="justify-content:space-between"><div class="swtrade">You give <b class="mono">${esc(s.you_give)}</b> → you get <b class="mono">${esc(s.you_get)}</b></div><div>${outcome}</div></div>
+    <div class="row" style="justify-content:space-between"><div class="swtrade">${swCoin(s.give_coin)} You give <b class="mono">${esc(s.you_give)}</b> → you get <b class="mono">${esc(s.you_get)}</b></div><div>${outcome}</div></div>
     <ol class="swsteps">${steps.map((t, i) => `<li class="${i < s.stage || s.done ? 'on' : i === s.stage ? 'cur' : ''}${s.refunding && i === s.stage ? ' ref' : ''}"><i></i><span>${t}</span></li>`).join('')}</ol>
     <p class="swstatus">${esc(s.status)}</p>
     ${s.last_error && !s.done ? `<p class="small" style="color:var(--amber)">Retrying: ${esc(s.last_error)}</p>` : ''}
@@ -108,12 +123,13 @@ function startBox(id) {
 }
 
 function swDetails(s) {
+  const c = s.coin || 'DOGE', n = s.coin_name || SW_NAMES[c];
   const rows = [
     ['Swap id', s.id], ['Your role', s.role === 'maker' ? 'You made the offer (you lock first)' : 'You accepted the offer (you lock second)'],
-    ['Price', `${Number(s.price_doge_per_vyrn).toPrecision(6)} DOGE per VYRN`],
+    ['Price', `${Number(s.price_per_vyrn ?? s.price_doge_per_vyrn).toPrecision(6)} ${c} per VYRN`],
     ['Offer maker locks until', s.maker_lock_expires && swWhen(s.maker_lock_expires)], ['Taker locks until', s.taker_lock_expires && swWhen(s.taker_lock_expires)],
-    ['Dogecoin contract', s.doge_contract], ['Your VYRN lock', s.vyrn_lock], ['Their VYRN lock', s.vyrn_other_lock],
-    ['DOGE lock transaction', s.doge_fund_tx], ['DOGE claim / refund', s.doge_spend_tx],
+    [`${n} contract`, s.contract || s.doge_contract], ['Your VYRN lock', s.vyrn_lock], ['Their VYRN lock', s.vyrn_other_lock],
+    [`${c} lock transaction`, s.coin_fund_tx || s.doge_fund_tx], [`${c} claim / refund`, s.coin_spend_tx || s.doge_spend_tx],
   ].filter((r) => r[1]);
   return `<div class="kv small" style="margin-top:10px">${rows.map((r) => `<span class="muted">${esc(r[0])}</span><span class="${/lock$|contract|transaction|refund|id$/i.test(r[0]) ? 'addr' : ''}">${esc(r[1])}</span>`).join('')}</div>
     <div class="swlog small">${(s.events || []).slice().reverse().map((e) => `<div><span class="dim mono">${esc(new Date(e.t * 1000).toLocaleTimeString())}</span> ${esc(e.msg)}</div>`).join('')}</div>`;
@@ -126,14 +142,20 @@ function renderFlow() {
   const f = SW.flow;
   if (!f) { el.innerHTML = ''; return; }
   if (f.kind === 'sell' || f.kind === 'buy') {
-    const give = f.kind === 'sell' ? 'VYRN' : 'DOGE', get = f.kind === 'sell' ? 'DOGE' : 'VYRN';
-    el.innerHTML = `<div class="card swflow"><h2>${f.kind === 'sell' ? 'Sell VYRN for DOGE' : 'Buy VYRN with DOGE'}</h2>
-      <div class="grid cols-2"><div><label for="swV">VYRN ${f.kind === 'sell' ? 'you give' : 'you get'}</label><input id="swV" type="text" inputmode="decimal" placeholder="e.g. 100"></div>
-      <div><label for="swD">DOGE ${f.kind === 'sell' ? 'you get' : 'you give'}</label><input id="swD" type="text" inputmode="decimal" placeholder="e.g. 250"></div></div>
-      <p class="small muted" id="swPrice">Agree the amounts with the other person first. Smallest swap: 1 VYRN and 10 DOGE.</p>
+    const c = f.coin, info = swInfo(c) || {};
+    const give = f.kind === 'sell' ? 'VYRN' : c, get = f.kind === 'sell' ? c : 'VYRN';
+    const hint = `Agree the amounts with the other person first. Smallest swap: 1 VYRN and ${esc(info.min_swap || '?')} ${esc(c)}.`;
+    el.innerHTML = `<div class="card swflow"><h2>${f.kind === 'sell' ? `Sell VYRN for ${esc(c)}` : `Buy VYRN with ${esc(c)}`}</h2>
+      <div class="grid cols-2"><div><label for="swV">VYRN ${f.kind === 'sell' ? 'you give' : 'you get'}</label><input id="swV" type="text" inputmode="decimal" placeholder="e.g. ${SW_EG[c][0]}"></div>
+      <div><label for="swD">${esc(c)} ${f.kind === 'sell' ? 'you get' : 'you give'}</label><input id="swD" type="text" inputmode="decimal" placeholder="e.g. ${SW_EG[c][1]}"></div></div>
+      <p class="small muted" id="swPrice">${hint}</p>
+      ${f.kind === 'buy' ? `<p class="small muted">Your ${esc(c)} balance: <b class="mono">${esc(info.balance || '0')} ${esc(c)}</b>, plus about ${esc(info.fee_reserve || '')} ${esc(c)} is kept for network fees.</p>` : ''}
       <p class="small muted">You give ${swCoin(give)} and get ${swCoin(get)}. As the offer maker you lock first; your coins come back automatically after 26 hours if the other person does not go through.</p>
       <div class="row end" style="gap:8px"><button class="btn" data-act="swClose" type="button">Cancel</button><button class="btn primary" data-act="swMake" type="button">Create offer</button></div></div>`;
-    const upd = () => { const v = Number($('#swV').value), d = Number($('#swD').value); $('#swPrice').textContent = v > 0 && d > 0 ? `Price: ${(d / v).toPrecision(6)} DOGE per VYRN (${(v / d).toPrecision(6)} VYRN per DOGE).` : 'Agree the amounts with the other person first. Smallest swap: 1 VYRN and 10 DOGE.'; };
+    const upd = () => {
+      const v = Number($('#swV').value), d = Number($('#swD').value);
+      $('#swPrice').innerHTML = v > 0 && d > 0 ? `Price: ${esc((d / v).toPrecision(6))} ${esc(c)} per VYRN (${esc((v / d).toPrecision(6))} VYRN per ${esc(c)}).` : hint;
+    };
     $('#swV').addEventListener('input', upd); $('#swD').addEventListener('input', upd);
     return;
   }
@@ -147,11 +169,13 @@ function renderFlow() {
 }
 
 function previewHTML(p, code) {
+  const c = p.coin || 'DOGE', n = p.coin_name || SW_NAMES[c];
+  const conf = p.get_coin === 'VYRN' ? `${p.vyrn_confirmations} Vyrion` : `${p.coin_confirmations ?? p.doge_confirmations} ${n}`;
   return `<div class="swpreview">
-    <div class="swbig">You give <b class="mono">${esc(p.you_give)}</b><br>You get <b class="mono">${esc(p.you_get)}</b></div>
-    <p class="small muted">Price ${Number(p.price_doge_per_vyrn).toPrecision(6)} DOGE per VYRN. Offer valid until ${swWhen(p.offer_expires)}.</p>
+    <div class="swbig">${swCoin(p.give_coin)} You give <b class="mono">${esc(p.you_give)}</b><br>${swCoin(p.get_coin)} You get <b class="mono">${esc(p.you_get)}</b></div>
+    <p class="small muted">Price ${esc(Number(p.price_per_vyrn ?? p.price_doge_per_vyrn).toPrecision(6))} ${esc(c)} per VYRN. Offer valid until ${swWhen(p.offer_expires)}.</p>
     <ul class="small">
-      <li>The other person locks their ${esc(p.get_coin)} first. Your wallet waits for ${esc(p.get_coin === 'VYRN' ? p.vyrn_confirmations + ' Vyrion' : p.doge_confirmations + ' Dogecoin')} confirmations before it locks your ${esc(p.give_coin)}.</li>
+      <li>The other person locks their ${esc(p.get_coin)} first. Your wallet waits for ${esc(conf)} confirmations before it locks your ${esc(p.give_coin)}.</li>
       <li>If they do not lock within 6 hours, nothing happens and nothing of yours is locked.</li>
       <li>Once yours are locked, they come back automatically after 12 hours if the other person does not claim.</li>
       <li>Keep this wallet open and unlocked until the swap shows <i>Done</i> (usually well under an hour).</li>
@@ -159,8 +183,15 @@ function previewHTML(p, code) {
     <div class="row end"><button class="btn primary" data-act="swAccept" data-code="${esc(code)}" type="button">Accept and get my accept code</button></div></div>`;
 }
 
-acts.swSell = () => { SW.flow = { kind: 'sell' }; renderFlow(); $('#swV').focus(); };
-acts.swBuy = () => { SW.flow = { kind: 'buy' }; renderFlow(); $('#swV').focus(); };
+acts.swPick = (el) => {
+  SW.coin = el.dataset.coin;
+  try { localStorage.setItem('vyrion.swapcoin', SW.coin); } catch (e) { /* storage off */ }
+  document.querySelectorAll('.swpk').forEach((b) => { const on = b.dataset.coin === SW.coin; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
+  $('#swActs').innerHTML = actsHTML();
+  if (SW.flow && SW.flow.kind !== 'code') { SW.flow.coin = SW.coin; renderFlow(); }
+};
+acts.swSell = () => { SW.flow = { kind: 'sell', coin: SW.coin }; renderFlow(); $('#swV').focus(); };
+acts.swBuy = () => { SW.flow = { kind: 'buy', coin: SW.coin }; renderFlow(); $('#swV').focus(); };
 acts.swCode = () => { SW.flow = { kind: 'code' }; renderFlow(); };
 acts.swClose = () => { SW.flow = null; renderFlow(); };
 acts.swToggle = (el) => { const id = el.dataset.id; SW.open.has(id) ? SW.open.delete(id) : SW.open.add(id); swRefresh(); };
@@ -169,7 +200,7 @@ acts.swMake = async (el) => {
   if (!(Number(v) > 0 && Number(d) > 0)) return toast('Enter both amounts', true);
   el.disabled = true;
   try {
-    const s = await api('swapoffer', SW.flow.kind === 'sell' ? 'sell_vyrn' : 'sell_doge', v, d);
+    const s = await api('swapoffer', SW.flow.kind === 'sell' ? 'sell_vyrn' : 'buy_vyrn', v, d, SW.flow.coin);
     SW.flow = null; renderFlow(); SW.open.add(s.id);
     toast('Offer created: copy the offer code below and send it to the other person');
     await swRefresh();
@@ -205,10 +236,24 @@ acts.swCancel = async (el) => {
   if (!(await confirmBox('Cancel this swap?', '<p class="muted">Nothing of yours is locked yet, so nothing is lost.</p>', 'Cancel swap'))) return;
   try { await api('swapcancel', el.dataset.id); await swRefresh(); } catch (e) { fail(e); }
 };
-acts.dogeSend = async (el) => {
-  const to = $('#dsTo').value.trim(), a = $('#dsAmt').value.trim();
-  if (!to || !a) return toast('Enter an address and an amount', true);
-  if (!(await confirmBox('Send DOGE', `<p>Send <b class="mono">${esc(a)} DOGE</b> to</p><p class="addr">${esc(to)}</p><p class="small muted">Dogecoin payments cannot be undone. The network fee (about 0.2 DOGE) is added.</p>`, 'Send'))) return;
-  el.disabled = true;
-  try { const r = await api('dogesend', to, a); toast(`Sent (network fee ${r.fee} DOGE)`); $('#swDoge').innerHTML = dogeCard(await api('dogeinfo')); } catch (e) { fail(e); } finally { el.disabled = false; }
+acts.coinSend = (btn) => {
+  const c = btn.dataset.coin, info = swInfo(c) || {}, n = SW_NAMES[c];
+  const ph = { DOGE: 'D…', LTC: 'L…, M… or ltc1…', DASH: 'X…' }[c];
+  modal(`Send ${c}`, `<p class="small muted" style="margin-top:0">From this wallet's ${esc(n)} balance: <b class="mono">${esc(info.balance || '0')} ${esc(c)}</b>. The network fee is added.</p>
+    <label for="csTo">To ${esc(n)} address</label><input id="csTo" type="text" placeholder="${esc(ph)}" spellcheck="false" autocomplete="off">
+    <label for="csAmt">Amount (${esc(c)})</label><input id="csAmt" type="text" inputmode="decimal" placeholder="0">
+    <div class="row end" style="margin-top:16px"><button class="btn" id="csC" type="button">Cancel</button><button class="btn primary" id="csS" type="button">Send ${esc(c)}</button></div>`, (b) => {
+    $('#csC', b).onclick = closeModal;
+    $('#csS', b).onclick = async () => {
+      const to = $('#csTo', b).value.trim(), a = $('#csAmt', b).value.trim();
+      if (!to || !a) return toast('Enter an address and an amount', true);
+      closeModal();
+      if (!(await confirmBox(`Send ${c}`, `<p>Send <b class="mono">${esc(a)} ${esc(c)}</b> to</p><p class="addr">${esc(to)}</p><p class="small muted">${esc(n)} payments cannot be undone. The network fee is added.</p>`, 'Send'))) return;
+      try {
+        const r = await api('coinsend', c, to, a);
+        toast(`Sent (network fee ${r.fee} ${c})`);
+        try { SW.coins = await api('coininfo'); $('#swCoins').innerHTML = coinsCard(); } catch (e) { /* keep old */ }
+      } catch (e) { fail(e); }
+    };
+  });
 };

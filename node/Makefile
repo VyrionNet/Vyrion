@@ -1,4 +1,4 @@
-VERSION ?= 0.22.2
+VERSION ?= 0.22.3
 LDFLAGS := -s -w
 RELFLAGS := -X main.BuildKind=release -X github.com/vyrion-network/vyrion-node/internal/node.Version=$(VERSION)
 PLATFORMS := linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64
@@ -25,7 +25,7 @@ release: clean
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS) $(RELFLAGS)" -o $$out/vyriond$$ext ./cmd/vyriond || exit 1; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS) $(RELFLAGS)" -o $$out/vyrion-cli$$ext ./cmd/vyrion-cli || exit 1; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o $$out/vyrion-release$$ext ./cmd/vyrion-release || exit 1; \
-		cp contrib/vyrion.conf.example contrib/THIRD_PARTY_NOTICES.txt LICENSE $$out/; \
+		cp contrib/vyrion.conf.example contrib/THIRD_PARTY_NOTICES.txt LICENSE ../CHANGELOG.md $$out/; \
 		if [ $$os = linux ]; then cp contrib/systemd/vyriond.service $$out/; fi; \
 		if [ $$os = windows ]; then \
 			CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS) $(RELFLAGS) -H=windowsgui" -o $$out/vyriond-bg.exe ./cmd/vyriond || exit 1; \

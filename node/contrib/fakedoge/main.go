@@ -1,4 +1,5 @@
-// Command fakedoge is a simulated Dogecoin network for swap tests: a
+// Command fakedoge is a simulated Dogecoin, Litecoin or Dash network (-coin)
+// for swap tests: a
 // Blockbook-compatible HTTP API over an in-memory chain that mines a block
 // every -every, keeps a real UTXO set, checks every transaction's scripts
 // with internal/doge's verifier (signatures, HTLC, CHECKLOCKTIMEVERIFY),
@@ -24,7 +25,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/vyrion-network/vyrion-node/internal/doge"
+	"github.com/vyrion-network/vyrion-node/internal/altcoin"
 )
 
 type coin struct {
@@ -41,7 +42,7 @@ type txRec struct {
 
 type chain struct {
 	mu      sync.Mutex
-	net     *doge.Net
+	net     *altcoin.Net
 	times   []int64          // block times
 	coins   map[string]*coin // "txid:vout"
 	txs     map[string]*txRec
@@ -64,7 +65,7 @@ func (c *chain) mtp() int64 {
 
 func (c *chain) addrOf(script []byte) string {
 	// P2PKH: 76 a9 14 <20> 88 ac ; P2SH: a9 14 <20> 87
-	var a doge.Address
+	var a altcoin.Address
 	switch {
 	case len(script) == 25 && script[0] == 0x76 && script[1] == 0xa9 && script[2] == 20:
 		copy(a.Hash[:], script[3:23])
@@ -77,7 +78,7 @@ func (c *chain) addrOf(script []byte) string {
 	return c.net.Encode(a)
 }
 
-func (c *chain) index(txid string, tx *doge.Tx) {
+func (c *chain) index(txid string, tx *altcoin.Tx) {
 	seen := map[string]bool{}
 	add := func(a string) {
 		if a != "" && !seen[a] {
@@ -89,14 +90,14 @@ func (c *chain) index(txid string, tx *doge.Tx) {
 		add(c.addrOf(o.Script))
 	}
 	for _, in := range tx.In {
-		if p := c.coins[fmt.Sprintf("%s:%d", doge.HashToID(in.Prev.Hash), in.Prev.Index)]; p != nil {
+		if p := c.coins[fmt.Sprintf("%s:%d", altcoin.HashToID(in.Prev.Hash), in.Prev.Index)]; p != nil {
 			add(c.addrOf(p.script))
 		}
 	}
 }
 
 func (c *chain) accept(raw []byte) (string, error) {
-	tx, err := doge.ParseTx(raw)
+	tx, err := altcoin.ParseTx(raw)
 	if err != nil {
 		return "", err
 	}
@@ -106,7 +107,7 @@ func (c *chain) accept(raw []byte) (string, error) {
 	}
 	var in int64
 	for i, x := range tx.In {
-		k := fmt.Sprintf("%s:%d", doge.HashToID(x.Prev.Hash), x.Prev.Index)
+		k := fmt.Sprintf("%s:%d", altcoin.HashToID(x.Prev.Hash), x.Prev.Index)
 		p := c.coins[k]
 		if p == nil {
 			return "", fmt.Errorf("missing inputs")
@@ -114,14 +115,15 @@ func (c *chain) accept(raw []byte) (string, error) {
 		if p.spentBy != "" {
 			return "", fmt.Errorf("txn-mempool-conflict (already spent by %s)", p.spentBy)
 		}
-		if err := doge.VerifyInput(tx, i, p.script); err != nil {
+		if err := altcoin.VerifyInput(tx, i, p.script); err != nil {
 			return "", fmt.Errorf("mandatory-script-verify-flag-failed (%v)", err)
 		}
 		in += p.value
 	}
 	var out int64
 	for _, o := range tx.Out {
-		if o.Value < 1_000_000 {
+		// each network's real dust limit for a P2PKH output
+		if o.Value < map[string]int64{"DOGE": 1_000_000, "LTC": 5_460, "DASH": 546}[c.net.Chain.Ticker] {
 			return "", fmt.Errorf("dust")
 		}
 		out += o.Value
@@ -129,19 +131,19 @@ func (c *chain) accept(raw []byte) (string, error) {
 	if out > in {
 		return "", fmt.Errorf("bad-txns-in-belowout")
 	}
-	if fee := in - out; fee*1000 < int64(len(raw))*doge.Coin/100 {
+	if fee := in - out; fee*1000 < int64(len(raw))*c.net.Chain.FeePerKB/10 { // a tenth of the wallet's rate: the network minimum
 		return "", fmt.Errorf("min relay fee not met")
 	}
 	if tx.LockTime != 0 {
 		final := true
 		for _, x := range tx.In {
-			if x.Sequence != doge.SequenceFinal {
+			if x.Sequence != altcoin.SequenceFinal {
 				final = false
 			}
 		}
 		lt := int64(tx.LockTime)
 		limit := c.height() + 1
-		if lt >= doge.LockTimeThreshold {
+		if lt >= altcoin.LockTimeThreshold {
 			limit = c.mtp() // relay policy: LOCKTIME_MEDIAN_TIME_PAST
 		}
 		if !final && lt >= limit {
@@ -149,7 +151,7 @@ func (c *chain) accept(raw []byte) (string, error) {
 		}
 	}
 	for _, x := range tx.In {
-		c.coins[fmt.Sprintf("%s:%d", doge.HashToID(x.Prev.Hash), x.Prev.Index)].spentBy = id
+		c.coins[fmt.Sprintf("%s:%d", altcoin.HashToID(x.Prev.Hash), x.Prev.Index)].spentBy = id
 	}
 	c.index(id, tx)
 	for i, o := range tx.Out {
@@ -177,8 +179,8 @@ func (c *chain) faucet(addr string, amount int64) (string, error) {
 	}
 	var prev [32]byte
 	rand.Read(prev[:])
-	tx := &doge.Tx{Version: 1, In: []doge.TxIn{{Prev: doge.OutPoint{Hash: prev}, Script: []byte{0x51}, Sequence: doge.SequenceFinal}},
-		Out: []doge.TxOut{{Value: amount, Script: doge.AddressScript(a)}}}
+	tx := &altcoin.Tx{Version: 1, In: []altcoin.TxIn{{Prev: altcoin.OutPoint{Hash: prev}, Script: []byte{0x51}, Sequence: altcoin.SequenceFinal}},
+		Out: []altcoin.TxOut{{Value: amount, Script: altcoin.AddressScript(a)}}}
 	id := tx.TxID()
 	c.txs[id] = &txRec{raw: tx.Bytes()}
 	c.mempool = append(c.mempool, id)
@@ -198,8 +200,13 @@ func (c *chain) confs(id string) int {
 func main() {
 	listen := flag.String("listen", "127.0.0.1:46100", "address")
 	every := flag.Duration("every", time.Second, "block interval")
+	coinFlag := flag.String("coin", "DOGE", "coin to simulate: DOGE, LTC or DASH (testnet addresses)")
 	flag.Parse()
-	c := &chain{net: doge.Testnet, coins: map[string]*coin{}, txs: map[string]*txRec{}, byAddr: map[string][]string{}}
+	ch := altcoin.ChainByTicker(*coinFlag)
+	if ch == nil {
+		log.Fatalf("unknown coin %q", *coinFlag)
+	}
+	c := &chain{net: ch.Test, coins: map[string]*coin{}, txs: map[string]*txRec{}, byAddr: map[string][]string{}}
 	for i := 0; i < 11; i++ {
 		c.times = append(c.times, time.Now().Unix()-int64(11-i)*60)
 	}
@@ -272,7 +279,7 @@ func main() {
 		js(w, map[string]any{"error": map[string]any{"message": err.Error()}})
 	})
 	http.HandleFunc("/faucet", func(w http.ResponseWriter, r *http.Request) {
-		amt, err := doge.ParseAmount(r.URL.Query().Get("amount"))
+		amt, err := altcoin.ParseAmount(r.URL.Query().Get("amount"))
 		if err != nil {
 			http.Error(w, err.Error(), 400)
 			return
@@ -300,8 +307,8 @@ func main() {
 				}
 			}
 		}
-		js(w, map[string]any{"confirmed": doge.Format(conf), "pending": doge.Format(pend)})
+		js(w, map[string]any{"confirmed": altcoin.Format(conf), "pending": altcoin.Format(pend)})
 	})
-	log.Printf("fake Dogecoin network on %s, a block every %s", *listen, *every)
+	log.Printf("fake %s network on %s, a block every %s", ch.Name, *listen, *every)
 	log.Fatal(http.ListenAndServe(*listen, nil))
 }

@@ -112,7 +112,11 @@ type Config struct {
 	// Atomic swaps: the Dogecoin data service ("" = BlockCypher on mainnet,
 	// or a Blockbook server URL) and an optional BlockCypher token.
 	DogeAPI       string
-	DogeAPIToken  string
+	DogeAPIToken  string // BlockCypher token; also used for LTC and DASH unless they set their own
+	LtcAPI        string
+	LtcAPIToken   string
+	DashAPI       string
+	DashAPIToken  string
 	SwapTimeScale float64 // regtest only: divide swap deadlines (tests)
 
 	explicit map[string]bool
@@ -370,6 +374,14 @@ func (c *Config) Set(k, v string) error {
 		c.DogeAPI = v
 	case "dogeapitoken":
 		c.DogeAPIToken = v
+	case "ltcapi":
+		c.LtcAPI = v
+	case "ltcapitoken":
+		c.LtcAPIToken = v
+	case "dashapi":
+		c.DashAPI = v
+	case "dashapitoken":
+		c.DashAPIToken = v
 	case "swaptimescale":
 		c.SwapTimeScale, err = strconv.ParseFloat(v, 64)
 	case "lockmaxamount":

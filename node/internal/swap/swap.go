@@ -1,4 +1,5 @@
-// Package swap runs VYRN <-> DOGE atomic swaps from the wallet.
+// Package swap runs atomic swaps of VYRN against Dogecoin, Litecoin and Dash
+// from the wallet.
 //
 // Two people agree a trade with two copy-paste codes: the maker's offer
 // code and the taker's accept code. After that the wallets do everything on
@@ -8,7 +9,7 @@
 // The maker always makes the secret and locks first, with the longer
 // deadline; the taker locks second, with the shorter one, and only once the
 // maker's lock is confirmed. Both deadlines are fixed by the time in the
-// accept code (T0), so each wallet can work out the other's Dogecoin
+// accept code (T0), so each wallet can work out the other coin's
 // contract address without further messages:
 //
 //	maker's lock expires   T0 + 26 h
@@ -19,7 +20,7 @@
 //
 // The maker claims the taker's lock (revealing the secret on that chain);
 // the taker reads the secret there and claims the maker's lock, with at
-// least 14 hours to spare. Every step is idempotent: signed Dogecoin
+// least 14 hours to spare. Every step is idempotent: signed coin
 // transactions are stored before they are broadcast and re-broadcast as is;
 // Vyrion locks are looked up on chain before one is made.
 package swap
@@ -40,24 +41,26 @@ import (
 	"sync"
 	"time"
 
-	"github.com/vyrion-network/vyrion-node/internal/doge"
+	"github.com/vyrion-network/vyrion-node/internal/altcoin"
 )
 
 const (
-	OfferTTL      = time.Hour
-	StartWithin   = time.Hour      // maker must lock within this after T0
-	InitLife      = 26 * time.Hour // maker's (initiator's) lock
-	RespLife      = 12 * time.Hour // taker's (responder's) lock
-	TakerLockBy   = 6 * time.Hour  // taker locks no later than T0 + this
-	ClaimSafety   = time.Hour      // maker claims no later than this before the taker's lock expires
-	RefundGrace   = 10 * time.Minute
-	DogeEvery     = 90 * time.Second // between Dogecoin service queries per swap
-	DogeBackoff   = 5 * time.Minute
-	MinDoge       = 10 * doge.Coin
-	MaxDoge       = 1_000_000 * doge.Coin
-	MinVyrn       = 100_000_000    // 1 VYRN
-	DirSellVyrn   = "vyrn_to_doge" // maker gives VYRN, gets DOGE
-	DirSellDoge   = "doge_to_vyrn" // maker gives DOGE, gets VYRN
+	OfferTTL    = time.Hour
+	StartWithin = time.Hour      // maker must lock within this after T0
+	InitLife    = 26 * time.Hour // maker's (initiator's) lock
+	RespLife    = 12 * time.Hour // taker's (responder's) lock
+	TakerLockBy = 6 * time.Hour  // taker locks no later than T0 + this
+	ClaimSafety = time.Hour      // maker claims no later than this before the taker's lock expires
+	RefundGrace = 10 * time.Minute
+	DogeEvery   = 90 * time.Second // between coin data service queries per swap
+	DogeBackoff = 5 * time.Minute
+	MinDoge     = 10 * altcoin.Coin        // Dogecoin (see altcoin.Chain for each coin)
+	MaxDoge     = 1_000_000 * altcoin.Coin // Dogecoin
+	MinVyrn     = 100_000_000              // 1 VYRN
+	// The direction names date from 0.22.1 (Dogecoin only) and stay as they
+	// are in codes and records; "doge" there means the swap's other coin.
+	DirSellVyrn   = "vyrn_to_doge" // maker gives VYRN, gets the other coin
+	DirSellDoge   = "doge_to_vyrn" // maker gives the other coin, gets VYRN
 	codePrefixOff = "VYRNSWAP-OFFER-"
 	codePrefixAcc = "VYRNSWAP-ACCEPT-"
 	stateFileName = "swaps.json"
@@ -65,15 +68,7 @@ const (
 )
 
 // DogeConfirmations to wait for on a Dogecoin lock of this size.
-func DogeConfirmations(koinu int64) int {
-	switch {
-	case koinu <= 10_000*doge.Coin:
-		return 10
-	case koinu <= 100_000*doge.Coin:
-		return 30
-	}
-	return 60
-}
+func DogeConfirmations(koinu int64) int { return altcoin.DOGE.Confirmations(koinu) }
 
 // LockInfo is a Vyrion hash lock as the engine needs it.
 type LockInfo struct {
@@ -108,12 +103,17 @@ type Vyrion interface {
 	Format(units uint64) string
 }
 
-// Dogecoin is the Dogecoin side: network, data service and the wallet's key.
-type Dogecoin struct {
-	Net     *doge.Net
-	Backend doge.Backend
-	Key     func() (doge.Key, error)
+// Alt is one other coin's side: chain, network, data service and the
+// wallet's key for it.
+type Alt struct {
+	Chain   *altcoin.Chain
+	Net     *altcoin.Net
+	Backend altcoin.Backend
+	Key     func() (altcoin.Key, error)
 }
+
+// Dogecoin is the 0.22.1 name of Alt.
+type Dogecoin = Alt
 
 type Event struct {
 	T   int64  `json:"t"`
@@ -125,8 +125,9 @@ type Swap struct {
 	ID       string `json:"id"`
 	Role     string `json:"role"` // maker | taker
 	Dir      string `json:"dir"`
-	Vyrn     uint64 `json:"vyrn"` // units
-	Doge     int64  `json:"doge"` // koinu
+	Coin     string `json:"coin,omitempty"` // other coin's ticker; "" = DOGE (0.22.1 records)
+	Vyrn     uint64 `json:"vyrn"`           // units
+	Doge     int64  `json:"doge"`           // the other coin's amount, base units
 	Hash     string `json:"hash"`
 	Created  int64  `json:"created"`
 	Expires  int64  `json:"offer_expires"`
@@ -134,14 +135,14 @@ type Swap struct {
 	ILife    int64  `json:"init_life"` // seconds: maker's lock lifetime from T0
 	RLife    int64  `json:"resp_life"` // seconds: taker's lock lifetime from T0
 	MakerV   string `json:"maker_vyrn"`
-	MakerD   string `json:"maker_doge"`
+	MakerD   string `json:"maker_doge"` // maker's address on the other coin
 	TakerV   string `json:"taker_vyrn,omitempty"`
 	TakerD   string `json:"taker_doge,omitempty"`
 	State    string `json:"state"`
 	Outcome  string `json:"outcome,omitempty"`    // completed | refunded | cancelled
 	VLockID  string `json:"vyrn_lock,omitempty"`  // our own Vyrion lock
 	VOtherID string `json:"vyrn_other,omitempty"` // the other side's Vyrion lock
-	// Dogecoin: our funding of a contract, the other side's, and our spend of one
+	// other coin: our funding of a contract, the other side's, and our spend of one
 	FundRaw    string  `json:"fund_raw,omitempty"`
 	FundTx     string  `json:"fund_tx,omitempty"`
 	OtherFund  string  `json:"other_fund,omitempty"` // txid:vout of the contract we spend
@@ -166,8 +167,16 @@ func (s *Swap) initExpiry() int64 { return s.T0 + s.ILife }
 func (s *Swap) respExpiry() int64 { return s.T0 + s.RLife }
 func (s *Swap) done() bool        { return s.State == "done" }
 
-// iLockDoge: the maker's (initiator's) lock is on Dogecoin.
+// iLockDoge: the maker's (initiator's) lock is on the other coin.
 func (s *Swap) iLockDoge() bool { return s.Dir == DirSellDoge }
+
+// Ticker of the swap's other coin.
+func (s *Swap) Ticker() string {
+	if s.Coin == "" {
+		return "DOGE"
+	}
+	return s.Coin
+}
 
 type store struct {
 	Version int     `json:"version"`
@@ -194,7 +203,7 @@ type Engine struct {
 	mu   sync.Mutex
 	dir  string
 	v    Vyrion
-	d    *Dogecoin
+	alts map[string]*Alt // by ticker
 	log  *slog.Logger
 	Now  func() time.Time
 	st   store
@@ -202,12 +211,23 @@ type Engine struct {
 	wg   sync.WaitGroup
 }
 
-// Open loads the swaps saved in dir.
-func Open(dir string, v Vyrion, d *Dogecoin, log *slog.Logger) (*Engine, error) {
+// Open loads the swaps saved in dir. alts are the coins this wallet can
+// swap against (each with its chain set; a nil Chain means Dogecoin).
+func Open(dir string, v Vyrion, alts []*Alt, log *slog.Logger) (*Engine, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	e := &Engine{T: Default, dir: dir, v: v, d: d, log: log, Now: time.Now, st: store{Version: storeVersion}, quit: make(chan struct{})}
+	m := map[string]*Alt{}
+	for _, a := range alts {
+		if a == nil {
+			continue
+		}
+		if a.Chain == nil {
+			a.Chain = altcoin.DOGE
+		}
+		m[a.Chain.Ticker] = a
+	}
+	e := &Engine{T: Default, dir: dir, v: v, alts: m, log: log, Now: time.Now, st: store{Version: storeVersion}, quit: make(chan struct{})}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -257,6 +277,56 @@ func (e *Engine) event(s *Swap, f string, a ...any) {
 	e.log.Info("swap "+s.ID[:8]+": "+msg, "state", s.State)
 }
 
+// alt is the swap's other coin. A swap whose coin this wallet does not have
+// (it cannot happen: codes for unknown coins are refused) gets an Alt whose
+// service always fails, so it waits rather than crashes.
+func (e *Engine) alt(s *Swap) *Alt {
+	if a := e.alts[s.Ticker()]; a != nil {
+		return a
+	}
+	c := altcoin.ChainByTicker(s.Ticker())
+	if c == nil {
+		c = altcoin.DOGE
+	}
+	return &Alt{Chain: c, Net: c.Net(e.v.Network()), Backend: noBackend{c.Name}, Key: func() (altcoin.Key, error) {
+		return altcoin.Key{}, fmt.Errorf("%s is not set up in this wallet", c.Name)
+	}}
+}
+
+// Alt is the coin with this ticker ("" = DOGE), or an error.
+func (e *Engine) Alt(ticker string) (*Alt, error) {
+	c := altcoin.ChainByTicker(ticker)
+	if c == nil {
+		return nil, fmt.Errorf("unknown coin %q (this wallet swaps DOGE, LTC and DASH)", ticker)
+	}
+	a := e.alts[c.Ticker]
+	if a == nil {
+		return nil, fmt.Errorf("%s swaps are not set up in this wallet", c.Name)
+	}
+	return a, nil
+}
+
+// Alts are the coins this wallet can swap against, in display order.
+func (e *Engine) Alts() []*Alt {
+	var out []*Alt
+	for _, c := range altcoin.Chains {
+		if a := e.alts[c.Ticker]; a != nil {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+type noBackend struct{ name string }
+
+func (n noBackend) err() error                            { return fmt.Errorf("%s is not set up in this wallet", n.name) }
+func (n noBackend) Name() string                          { return "none" }
+func (n noBackend) Height() (int64, error)                { return 0, n.err() }
+func (n noBackend) UTXOs(string) ([]altcoin.UTXO, error)  { return nil, n.err() }
+func (n noBackend) AddressTxIDs(string) ([]string, error) { return nil, n.err() }
+func (n noBackend) RawTx(string) ([]byte, int, error)     { return nil, 0, n.err() }
+func (n noBackend) Broadcast([]byte) (string, error)      { return "", n.err() }
+
 func (e *Engine) find(id string) *Swap {
 	for _, s := range e.st.Swaps {
 		if s.ID == id {
@@ -268,8 +338,12 @@ func (e *Engine) find(id string) *Swap {
 
 // ---- codes --------------------------------------------------------------------
 
+// Codes: version 1 is a Dogecoin swap (as in 0.22.1, which refuses any other
+// version); version 2 carries Coin (LTC, DASH), so a 0.22.1 wallet answers
+// "made by a newer wallet" instead of mistaking it for Dogecoin.
 type offerCode struct {
 	V       int    `json:"v"`
+	Coin    string `json:"coin,omitempty"`
 	Net     string `json:"net"`
 	ID      string `json:"id"`
 	Dir     string `json:"dir"`
@@ -283,6 +357,7 @@ type offerCode struct {
 
 type acceptCode struct {
 	V      int    `json:"v"`
+	Coin   string `json:"coin,omitempty"`
 	Net    string `json:"net"`
 	ID     string `json:"id"`
 	Dir    string `json:"dir"`
@@ -329,31 +404,55 @@ func decodeCode(prefix, code string, v any) error {
 	return json.Unmarshal(b, v)
 }
 
+// codeVersion and coin field for a swap of this coin.
+func codeVersion(ticker string) (int, string) {
+	if ticker == "" || ticker == "DOGE" {
+		return 1, ""
+	}
+	return 2, ticker
+}
+
+// codeCoin checks a code's version and coin and returns the ticker.
+func codeCoin(v int, coin string) (string, error) {
+	switch {
+	case v == 1 && coin == "":
+		return "DOGE", nil
+	case v == 2 && coin != "" && coin != "DOGE":
+		if c := altcoin.ChainByTicker(coin); c != nil && c.Ticker == coin {
+			return coin, nil
+		}
+		return "", fmt.Errorf("this swap is for %q, which this wallet does not know: update this wallet", coin)
+	case v > 2:
+		return "", errors.New("this code was made by a newer wallet: update this wallet")
+	}
+	return "", errors.New("the code is damaged")
+}
+
 // ---- user actions -------------------------------------------------------------
 
-func (e *Engine) checkAmounts(vyrn uint64, dg int64) error {
+func (e *Engine) checkAmounts(c *altcoin.Chain, vyrn uint64, dg int64) error {
 	if vyrn < MinVyrn {
 		return fmt.Errorf("the smallest swap is %s VYRN", e.v.Format(MinVyrn))
 	}
 	if mx := e.v.MaxLock(); vyrn > mx {
 		return fmt.Errorf("the largest swap is %s VYRN (setting lockmaxamount); split bigger trades", e.v.Format(mx))
 	}
-	if dg < MinDoge {
-		return fmt.Errorf("the smallest swap is %s DOGE (Dogecoin network fees)", doge.Format(MinDoge))
+	if dg < c.MinSwap {
+		return fmt.Errorf("the smallest swap is %s %s (%s network fees)", altcoin.Format(c.MinSwap), c.Ticker, c.Name)
 	}
-	if dg > MaxDoge {
-		return fmt.Errorf("the largest swap is %s DOGE", doge.Format(MaxDoge))
+	if dg > c.MaxSwap {
+		return fmt.Errorf("the largest swap is %s %s", altcoin.Format(c.MaxSwap), c.Ticker)
 	}
 	return nil
 }
 
-// dogeBalance is the wallet's confirmed Dogecoin balance (koinu).
-func (e *Engine) dogeBalance() (int64, error) {
-	k, err := e.d.Key()
+// dogeBalance is the wallet's confirmed balance of coin a (base units).
+func (e *Engine) dogeBalance(a *Alt) (int64, error) {
+	k, err := a.Key()
 	if err != nil {
 		return 0, err
 	}
-	us, err := e.d.Backend.UTXOs(e.d.Net.PKHAddress(k.PKH()))
+	us, err := a.Backend.UTXOs(a.Net.PKHAddress(k.PKH()))
 	if err != nil {
 		return 0, err
 	}
@@ -366,13 +465,15 @@ func (e *Engine) dogeBalance() (int64, error) {
 	return t, nil
 }
 
-func (e *Engine) needDoge(amount int64) error {
-	bal, err := e.dogeBalance()
+func (e *Engine) needDoge(a *Alt, amount int64) error {
+	bal, err := e.dogeBalance(a)
 	if err != nil {
-		return fmt.Errorf("could not check your Dogecoin balance: %v", err)
+		return fmt.Errorf("could not check your %s balance: %v", a.Chain.Name, err)
 	}
-	if need := amount + doge.Coin; bal < need {
-		return fmt.Errorf("you need %s DOGE confirmed in this wallet (the swap plus about 1 DOGE for network fees); you have %s", doge.Format(need), doge.Format(bal))
+	c := a.Chain
+	if need := amount + c.FeeReserve; bal < need {
+		return fmt.Errorf("you need %s %s confirmed in this wallet (the swap plus about %s %s for network fees); you have %s",
+			altcoin.Format(need), c.Ticker, altcoin.Format(c.FeeReserve), c.Ticker, altcoin.Format(bal))
 	}
 	return nil
 }
@@ -384,37 +485,47 @@ func (e *Engine) needVyrn(amount uint64) error {
 	return nil
 }
 
-func (e *Engine) myDoge() (string, error) {
-	k, err := e.d.Key()
+func (e *Engine) myDoge(a *Alt) (string, error) {
+	k, err := a.Key()
 	if err != nil {
 		return "", err
 	}
-	return e.d.Net.PKHAddress(k.PKH()), nil
+	return a.Net.PKHAddress(k.PKH()), nil
 }
 
-// NewOffer creates an offer: dir is DirSellVyrn or DirSellDoge.
+// NewOffer creates a Dogecoin offer: dir is DirSellVyrn or DirSellDoge.
 func (e *Engine) NewOffer(dir string, vyrn uint64, dg int64) (*Swap, error) {
+	return e.NewOfferCoin("DOGE", dir, vyrn, dg)
+}
+
+// NewOfferCoin creates an offer against coin (a ticker): dir is DirSellVyrn
+// (give VYRN, get the coin) or DirSellDoge (give the coin, get VYRN).
+func (e *Engine) NewOfferCoin(coin, dir string, vyrn uint64, dg int64) (*Swap, error) {
 	if dir != DirSellVyrn && dir != DirSellDoge {
 		return nil, errors.New("unknown swap direction")
+	}
+	a, err := e.Alt(coin)
+	if err != nil {
+		return nil, err
 	}
 	if !e.v.Unlocked() {
 		return nil, errors.New("unlock the wallet first")
 	}
-	if err := e.checkAmounts(vyrn, dg); err != nil {
+	if err := e.checkAmounts(a.Chain, vyrn, dg); err != nil {
 		return nil, err
 	}
 	if dir == DirSellVyrn {
 		if err := e.needVyrn(vyrn); err != nil {
 			return nil, err
 		}
-	} else if err := e.needDoge(dg); err != nil {
+	} else if err := e.needDoge(a, dg); err != nil {
 		return nil, err
 	}
 	mv, err := e.v.Address()
 	if err != nil {
 		return nil, err
 	}
-	md, err := e.myDoge()
+	md, err := e.myDoge(a)
 	if err != nil {
 		return nil, err
 	}
@@ -425,9 +536,10 @@ func (e *Engine) NewOffer(dir string, vyrn uint64, dg int64) (*Swap, error) {
 	var idb [8]byte
 	rand.Read(idb[:])
 	now := e.Now().Unix()
-	s := &Swap{ID: hex.EncodeToString(idb[:]), Role: "maker", Dir: dir, Vyrn: vyrn, Doge: dg, Hash: hex.EncodeToString(h[:]),
+	ver, cf := codeVersion(a.Chain.Ticker)
+	s := &Swap{ID: hex.EncodeToString(idb[:]), Role: "maker", Coin: cf, Dir: dir, Vyrn: vyrn, Doge: dg, Hash: hex.EncodeToString(h[:]),
 		Created: now, Expires: now + int64(e.T.OfferTTL/time.Second), MakerV: mv, MakerD: md, State: "offered"}
-	s.OfferCode = encodeCode(codePrefixOff, offerCode{V: 1, Net: e.v.Network(), ID: s.ID, Dir: dir, Vyrn: vyrn, Doge: dg,
+	s.OfferCode = encodeCode(codePrefixOff, offerCode{V: ver, Coin: cf, Net: e.v.Network(), ID: s.ID, Dir: dir, Vyrn: vyrn, Doge: dg,
 		Hash: s.Hash, MakerV: mv, MakerD: md, Expires: s.Expires})
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -442,8 +554,13 @@ func (e *Engine) Preview(code string) (*Swap, error) {
 	if err := decodeCode(codePrefixOff, code, &o); err != nil {
 		return nil, err
 	}
-	if o.V != 1 {
-		return nil, errors.New("this offer was made by a newer wallet: update this wallet")
+	ticker, err := codeCoin(o.V, o.Coin)
+	if err != nil {
+		return nil, err
+	}
+	a, err := e.Alt(ticker)
+	if err != nil {
+		return nil, err
 	}
 	if o.Net != e.v.Network() {
 		return nil, fmt.Errorf("this offer is for %snet, this wallet is on %snet", o.Net, e.v.Network())
@@ -454,7 +571,7 @@ func (e *Engine) Preview(code string) (*Swap, error) {
 	if e.Now().Unix() > o.Expires {
 		return nil, errors.New("this offer has expired: ask for a new one")
 	}
-	if err := e.checkAmounts(o.Vyrn, o.Doge); err != nil {
+	if err := e.checkAmounts(a.Chain, o.Vyrn, o.Doge); err != nil {
 		return nil, err
 	}
 	if h, err := hex.DecodeString(o.Hash); err != nil || len(h) != 32 {
@@ -463,13 +580,13 @@ func (e *Engine) Preview(code string) (*Swap, error) {
 	if !e.v.ValidAddress(o.MakerV) {
 		return nil, errors.New("the offer has an invalid Vyrion address")
 	}
-	if _, err := e.d.Net.Decode(o.MakerD); err != nil {
-		return nil, errors.New("the offer has an invalid Dogecoin address")
+	if _, err := a.Net.DecodePKH(o.MakerD); err != nil {
+		return nil, fmt.Errorf("the offer has an invalid %s address", a.Chain.Name)
 	}
 	if e.v.IsMine(o.MakerV) {
 		return nil, errors.New("this is your own offer: send it to the other person")
 	}
-	return &Swap{ID: o.ID, Role: "taker", Dir: o.Dir, Vyrn: o.Vyrn, Doge: o.Doge, Hash: o.Hash, Expires: o.Expires, MakerV: o.MakerV, MakerD: o.MakerD}, nil
+	return &Swap{ID: o.ID, Role: "taker", Coin: o.Coin, Dir: o.Dir, Vyrn: o.Vyrn, Doge: o.Doge, Hash: o.Hash, Expires: o.Expires, MakerV: o.MakerV, MakerD: o.MakerD}, nil
 }
 
 // Accept takes an offer and returns the swap with its accept code.
@@ -488,8 +605,9 @@ func (e *Engine) Accept(code string) (*Swap, error) {
 	}
 	e.mu.Unlock()
 	// The taker pays the other coin.
+	a := e.alt(s)
 	if s.Dir == DirSellVyrn {
-		if err := e.needDoge(s.Doge); err != nil {
+		if err := e.needDoge(a, s.Doge); err != nil {
 			return nil, err
 		}
 	} else if err := e.needVyrn(s.Vyrn); err != nil {
@@ -498,13 +616,14 @@ func (e *Engine) Accept(code string) (*Swap, error) {
 	if s.TakerV, err = e.v.Address(); err != nil {
 		return nil, err
 	}
-	if s.TakerD, err = e.myDoge(); err != nil {
+	if s.TakerD, err = e.myDoge(a); err != nil {
 		return nil, err
 	}
 	now := e.Now().Unix()
 	s.Created, s.T0, s.State = now, now, "wait_init"
 	s.ILife, s.RLife = int64(e.T.InitLife/time.Second), int64(e.T.RespLife/time.Second)
-	s.AcceptCode = encodeCode(codePrefixAcc, acceptCode{V: 1, Net: e.v.Network(), ID: s.ID, Dir: s.Dir, Vyrn: s.Vyrn, Doge: s.Doge,
+	ver, cf := codeVersion(s.Ticker())
+	s.AcceptCode = encodeCode(codePrefixAcc, acceptCode{V: ver, Coin: cf, Net: e.v.Network(), ID: s.ID, Dir: s.Dir, Vyrn: s.Vyrn, Doge: s.Doge,
 		Hash: s.Hash, TakerV: s.TakerV, TakerD: s.TakerD, T0: now, IL: s.ILife, RL: s.RLife})
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -531,7 +650,11 @@ func (e *Engine) Start(code string) (*Swap, error) {
 	if s.State != "offered" {
 		return nil, errors.New("this swap has already started")
 	}
-	if a.V != 1 || a.Net != e.v.Network() || a.Dir != s.Dir || a.Vyrn != s.Vyrn || a.Doge != s.Doge || a.Hash != s.Hash {
+	ticker, err := codeCoin(a.V, a.Coin)
+	if err != nil {
+		return nil, err
+	}
+	if ticker != s.Ticker() || a.Net != e.v.Network() || a.Dir != s.Dir || a.Vyrn != s.Vyrn || a.Doge != s.Doge || a.Hash != s.Hash {
 		return nil, errors.New("this accept code does not match your offer")
 	}
 	now := e.Now().Unix()
@@ -551,8 +674,8 @@ func (e *Engine) Start(code string) (*Swap, error) {
 	if !e.v.ValidAddress(a.TakerV) {
 		return nil, errors.New("the accept code has an invalid Vyrion address")
 	}
-	if _, err := e.d.Net.Decode(a.TakerD); err != nil {
-		return nil, errors.New("the accept code has an invalid Dogecoin address")
+	if _, err := e.alt(s).Net.DecodePKH(a.TakerD); err != nil {
+		return nil, fmt.Errorf("the accept code has an invalid %s address", e.alt(s).Chain.Name)
 	}
 	if a.TakerV == s.MakerV || a.TakerD == s.MakerD {
 		return nil, errors.New("the accept code uses your own addresses")
@@ -651,12 +774,12 @@ func (e *Engine) fail(s *Swap, err error) {
 		s.LastError = msg
 		e.log.Warn("swap "+s.ID[:8]+": "+msg, "state", s.State)
 	}
-	if errors.Is(err, doge.ErrRateLimited) {
+	if errors.Is(err, altcoin.ErrRateLimited) {
 		s.NextDoge = e.Now().Unix() + int64(e.T.DogeBackoff/time.Second)
 	}
 }
 
-// dogeDue rate-limits Dogecoin service queries per swap.
+// dogeDue rate-limits coin data service queries per swap.
 func (e *Engine) dogeDue(s *Swap) bool {
 	now := e.Now().Unix()
 	if now < s.NextDoge {
@@ -666,24 +789,24 @@ func (e *Engine) dogeDue(s *Swap) bool {
 	return true
 }
 
-// contracts: the Dogecoin HTLC of this swap (whichever side funds it).
-func (e *Engine) contract(s *Swap) (doge.HTLC, string, error) {
-	var h doge.HTLC
+// contracts: the other coin's HTLC of this swap (whichever side funds it).
+func (e *Engine) contract(s *Swap) (altcoin.HTLC, string, error) {
+	var h altcoin.HTLC
 	h.Hash = s.hash()
-	md, err1 := e.d.Net.Decode(s.MakerD)
-	td, err2 := e.d.Net.Decode(s.TakerD)
+	md, err1 := e.alt(s).Net.DecodePKH(s.MakerD)
+	td, err2 := e.alt(s).Net.DecodePKH(s.TakerD)
 	if err1 != nil || err2 != nil {
-		return h, "", errors.New("bad Dogecoin address in the swap")
+		return h, "", fmt.Errorf("bad %s address in the swap", e.alt(s).Chain.Name)
 	}
 	if s.iLockDoge() { // maker funds, taker claims, long deadline
 		h.ClaimPKH, h.RefundPKH, h.LockTime = td.Hash, md.Hash, uint32(s.initExpiry())
 	} else { // taker funds, maker claims, short deadline
 		h.ClaimPKH, h.RefundPKH, h.LockTime = md.Hash, td.Hash, uint32(s.respExpiry())
 	}
-	return h, e.d.Net.ScriptAddress(h.Script()), nil
+	return h, e.alt(s).Net.ScriptAddress(h.Script()), nil
 }
 
-// fundContract pays the swap's DOGE into its contract (once: the signed
+// fundContract pays the swap's coins into its contract (once: the signed
 // transaction is stored first and re-broadcast if needed).
 func (e *Engine) fundContract(s *Swap) error {
 	_, addr, err := e.contract(s)
@@ -692,38 +815,38 @@ func (e *Engine) fundContract(s *Swap) error {
 	}
 	if s.FundRaw == "" {
 		// Already funded (e.g. a crash after broadcasting)? Then adopt it.
-		if us, err := e.d.Backend.UTXOs(addr); err == nil {
+		if us, err := e.alt(s).Backend.UTXOs(addr); err == nil {
 			for _, u := range us {
 				if u.Value >= s.Doge {
 					s.FundTx = u.TxID
-					e.event(s, "Your Dogecoin contract is already funded (%s).", short(u.TxID))
+					e.event(s, "Your %s contract is already funded (%s).", e.alt(s).Chain.Name, short(u.TxID))
 					return nil
 				}
 			}
 		} else {
 			return err
 		}
-		k, err := e.d.Key()
+		k, err := e.alt(s).Key()
 		if err != nil {
 			return err
 		}
-		us, err := e.d.Backend.UTXOs(e.d.Net.PKHAddress(k.PKH()))
+		us, err := e.alt(s).Backend.UTXOs(e.alt(s).Net.PKHAddress(k.PKH()))
 		if err != nil {
 			return err
 		}
-		to, _ := e.d.Net.Decode(addr)
-		tx, fee, err := doge.BuildPayment(k, us, to, s.Doge, false)
+		to, _ := e.alt(s).Net.Decode(addr)
+		tx, fee, err := e.alt(s).Chain.BuildPayment(k, us, to, s.Doge, false)
 		if err != nil {
 			return err
 		}
 		s.FundRaw, s.FundTx = hex.EncodeToString(tx.Bytes()), tx.TxID()
-		e.event(s, "Locking %s DOGE in the swap contract %s (network fee %s DOGE).", doge.Format(s.Doge), addr, doge.Format(fee))
+		e.event(s, "Locking %s %s in the swap contract %s (network fee %s %s).", altcoin.Format(s.Doge), s.Ticker(), addr, altcoin.Format(fee), s.Ticker())
 		if err := e.saveLocked(); err != nil {
 			return err
 		}
 	}
 	raw, _ := hex.DecodeString(s.FundRaw)
-	if _, err := e.d.Backend.Broadcast(raw); err != nil && !alreadyKnown(err) {
+	if _, err := e.alt(s).Backend.Broadcast(raw); err != nil && !alreadyKnown(err) {
 		return err
 	}
 	return nil
@@ -734,15 +857,15 @@ func alreadyKnown(err error) bool {
 	return strings.Contains(m, "already") || strings.Contains(m, "known")
 }
 
-// findContractFunding finds the contract's funding output with enough DOGE.
-func (e *Engine) findContractFunding(s *Swap) (doge.UTXO, bool, error) {
+// findContractFunding finds the contract's funding output with enough coins.
+func (e *Engine) findContractFunding(s *Swap) (altcoin.UTXO, bool, error) {
 	_, addr, err := e.contract(s)
 	if err != nil {
-		return doge.UTXO{}, false, err
+		return altcoin.UTXO{}, false, err
 	}
-	us, err := e.d.Backend.UTXOs(addr)
+	us, err := e.alt(s).Backend.UTXOs(addr)
 	if err != nil {
-		return doge.UTXO{}, false, err
+		return altcoin.UTXO{}, false, err
 	}
 	sort.Slice(us, func(i, j int) bool { return us[i].Confirmations > us[j].Confirmations })
 	for _, u := range us {
@@ -750,7 +873,7 @@ func (e *Engine) findContractFunding(s *Swap) (doge.UTXO, bool, error) {
 			return u, true, nil
 		}
 	}
-	return doge.UTXO{}, false, nil
+	return altcoin.UTXO{}, false, nil
 }
 
 // spendContract claims (with the secret) or refunds the contract to our key.
@@ -764,17 +887,17 @@ func (e *Engine) spendContract(s *Swap, claim bool, secret [32]byte) error {
 		if !ok {
 			return errors.New("contract output unknown")
 		}
-		ph, err := doge.IDToHash(txid)
+		ph, err := altcoin.IDToHash(txid)
 		if err != nil {
 			return err
 		}
 		var n uint32
 		fmt.Sscanf(vout, "%d", &n)
-		k, err := e.d.Key()
+		k, err := e.alt(s).Key()
 		if err != nil {
 			return err
 		}
-		tx, fee, err := doge.BuildHTLCSpend(k, h, doge.OutPoint{Hash: ph, Index: n}, s.OtherValue, k.PKH(), claim, secret)
+		tx, fee, err := e.alt(s).Chain.BuildHTLCSpend(k, h, altcoin.OutPoint{Hash: ph, Index: n}, s.OtherValue, k.PKH(), claim, secret)
 		if err != nil {
 			return err
 		}
@@ -783,13 +906,13 @@ func (e *Engine) spendContract(s *Swap, claim bool, secret [32]byte) error {
 		if !claim {
 			what = "Refunding"
 		}
-		e.event(s, "%s %s DOGE to your wallet (network fee %s DOGE).", what, doge.Format(s.OtherValue-fee), doge.Format(fee))
+		e.event(s, "%s %s %s to your wallet (network fee %s %s).", what, altcoin.Format(s.OtherValue-fee), s.Ticker(), altcoin.Format(fee), s.Ticker())
 		if err := e.saveLocked(); err != nil {
 			return err
 		}
 	}
 	raw, _ := hex.DecodeString(s.SpendRaw)
-	if _, err := e.d.Backend.Broadcast(raw); err != nil && !alreadyKnown(err) {
+	if _, err := e.alt(s).Backend.Broadcast(raw); err != nil && !alreadyKnown(err) {
 		return err
 	}
 	return nil
@@ -801,7 +924,7 @@ func (e *Engine) contractSpendSecret(s *Swap) (secret [32]byte, spendTx string, 
 	if err != nil {
 		return secret, "", false, err
 	}
-	ids, err := e.d.Backend.AddressTxIDs(addr)
+	ids, err := e.alt(s).Backend.AddressTxIDs(addr)
 	if err != nil {
 		return secret, "", false, err
 	}
@@ -813,19 +936,19 @@ func (e *Engine) contractSpendSecret(s *Swap) (secret [32]byte, spendTx string, 
 		if id == fundTx {
 			continue
 		}
-		raw, _, err := e.d.Backend.RawTx(id)
+		raw, _, err := e.alt(s).Backend.RawTx(id)
 		if err != nil {
 			continue
 		}
-		tx, err := doge.ParseTx(raw)
+		tx, err := altcoin.ParseTx(raw)
 		if err != nil {
 			continue
 		}
 		for _, in := range tx.In {
-			if doge.HashToID(in.Prev.Hash) != fundTx {
+			if altcoin.HashToID(in.Prev.Hash) != fundTx {
 				continue
 			}
-			if sec, ok := doge.FindSecret(in.Script, s.hash()); ok {
+			if sec, ok := altcoin.FindSecret(in.Script, s.hash()); ok {
 				return sec, id, true, nil
 			}
 			return secret, id, false, nil // spent without a secret: refunded
@@ -908,7 +1031,7 @@ func (e *Engine) stepMaker(s *Swap, now int64) error {
 			if e.dogeDue(s) {
 				if _, ok, _ := e.ownFundingSeen(s); !ok {
 					raw, _ := hex.DecodeString(s.FundRaw)
-					e.d.Backend.Broadcast(raw)
+					e.alt(s).Backend.Broadcast(raw)
 				}
 				s.NextDoge = 0
 			}
@@ -962,24 +1085,24 @@ func (e *Engine) stepMaker(s *Swap, now int64) error {
 		if !e.dogeDue(s) {
 			return nil
 		}
-		_, confs, err := e.d.Backend.RawTx(s.SpendTx)
+		_, confs, err := e.alt(s).Backend.RawTx(s.SpendTx)
 		if err != nil {
-			if doge.IsNotFound(err) {
+			if altcoin.IsNotFound(err) {
 				if now > s.respExpiry()+int64(e.T.RefundGrace/time.Second) {
 					// After their deadline: did their refund win instead of our claim?
 					if _, spend, _, err2 := e.contractSpendSecret(s); err2 == nil && spend != "" && spend != s.SpendTx {
 						s.State = "wait_refund"
-						e.event(s, "Your DOGE claim was not confirmed before their deadline and they refunded. Your VYRN come back after %s unless they claim them.", when(s.initExpiry()))
+						e.event(s, "Your %s claim was not confirmed before their deadline and they refunded. Your VYRN come back after %s unless they claim them.", s.Ticker(), when(s.initExpiry()))
 						return nil
 					}
 				}
 				raw, _ := hex.DecodeString(s.SpendRaw)
-				_, err = e.d.Backend.Broadcast(raw)
+				_, err = e.alt(s).Backend.Broadcast(raw)
 			}
 			return err
 		}
 		if confs > 0 {
-			e.finish(s, "completed", fmt.Sprintf("Swap complete: you received %s DOGE (less the network fee).", doge.Format(s.Doge)))
+			e.finish(s, "completed", fmt.Sprintf("Swap complete: you received %s %s (less the network fee).", altcoin.Format(s.Doge), s.Ticker()))
 		}
 		return nil
 	case "wait_refund":
@@ -991,13 +1114,13 @@ func (e *Engine) stepMaker(s *Swap, now int64) error {
 func (e *Engine) otherCoin(s *Swap) string {
 	maker := s.Role == "maker"
 	if (s.Dir == DirSellVyrn) == maker {
-		return "DOGE"
+		return s.Ticker()
 	}
 	return "VYRN"
 }
 
 func (e *Engine) ownFundingSeen(s *Swap) (int, bool, error) {
-	_, confs, err := e.d.Backend.RawTx(s.FundTx)
+	_, confs, err := e.alt(s).Backend.RawTx(s.FundTx)
 	if err != nil {
 		return 0, false, err
 	}
@@ -1037,7 +1160,7 @@ func (e *Engine) makerRespReady(s *Swap) (bool, error) {
 		return false, err
 	}
 	s.OtherFund, s.OtherValue = fmt.Sprintf("%s:%d", u.TxID, u.Vout), u.Value
-	if need := DogeConfirmations(s.Doge); u.Confirmations < need {
+	if need := e.alt(s).Chain.Confirmations(s.Doge); u.Confirmations < need {
 		return false, nil
 	}
 	return true, nil
@@ -1068,7 +1191,7 @@ func (e *Engine) refundOwn(s *Swap, now int64) error {
 		}
 		return nil
 	}
-	// our Dogecoin contract
+	// our contract on the other coin
 	if s.FundTx == "" {
 		e.finish(s, "cancelled", "Nothing of yours was locked.")
 		return nil
@@ -1083,9 +1206,9 @@ func (e *Engine) refundOwn(s *Swap, now int64) error {
 			return err
 		} else if spend != "" {
 			if found {
-				e.finish(s, "completed", "Your DOGE were claimed by the other person: the swap completed.")
+				e.finish(s, "completed", fmt.Sprintf("Your %s were claimed by the other person: the swap completed.", s.Ticker()))
 			} else {
-				e.finish(s, "refunded", "Your DOGE contract was refunded.")
+				e.finish(s, "refunded", fmt.Sprintf("Your %s contract was refunded.", s.Ticker()))
 			}
 			return nil
 		}
@@ -1101,13 +1224,13 @@ func (e *Engine) refundOwn(s *Swap, now int64) error {
 		s.OtherFund, s.OtherValue = fmt.Sprintf("%s:%d", u.TxID, u.Vout), u.Value
 	}
 	if s.SpendRaw != "" {
-		_, confs, err := e.d.Backend.RawTx(s.SpendTx)
+		_, confs, err := e.alt(s).Backend.RawTx(s.SpendTx)
 		if err == nil && confs > 0 {
-			e.finish(s, "refunded", fmt.Sprintf("Refunded: your %s DOGE are back (less network fees).", doge.Format(s.Doge)))
+			e.finish(s, "refunded", fmt.Sprintf("Refunded: your %s %s are back (less network fees).", altcoin.Format(s.Doge), s.Ticker()))
 			return nil
 		}
 	}
-	// (Dogecoin relays a time-locked refund only once its recent median block
+	// (Dogecoin, Litecoin and Dash relay a time-locked refund only once the median block
 	// time passes the deadline: retried until accepted.)
 	return e.spendContract(s, false, [32]byte{})
 }
@@ -1176,7 +1299,7 @@ func (e *Engine) stepTaker(s *Swap, now int64) error {
 				}
 				return nil
 			}
-		} else { // our DOGE contract: a claim reveals the secret
+		} else { // our contract on the other coin: a claim reveals the secret
 			if !e.dogeDue(s) {
 				return nil
 			}
@@ -1187,15 +1310,15 @@ func (e *Engine) stepTaker(s *Swap, now int64) error {
 			if found {
 				secret, got = sec, true
 			} else if spend != "" && spend == s.SpendTx {
-				_, confs, err := e.d.Backend.RawTx(spend)
+				_, confs, err := e.alt(s).Backend.RawTx(spend)
 				if err == nil && confs > 0 {
-					e.finish(s, "refunded", fmt.Sprintf("Refunded: your %s DOGE are back (less network fees).", doge.Format(s.Doge)))
+					e.finish(s, "refunded", fmt.Sprintf("Refunded: your %s %s are back (less network fees).", altcoin.Format(s.Doge), s.Ticker()))
 				}
 				return nil
 			} else if now >= s.respExpiry()+int64(e.T.RefundGrace/time.Second) {
 				if s.State != "refunding" {
 					s.State = "refunding"
-					e.event(s, "The other person did not claim in time: refunding your DOGE.")
+					e.event(s, "The other person did not claim in time: refunding your %s.", s.Ticker())
 				}
 				if s.OtherFund == "" {
 					u, ok, err := e.findContractFunding(s)
@@ -1208,7 +1331,7 @@ func (e *Engine) stepTaker(s *Swap, now int64) error {
 			} else if s.FundRaw != "" {
 				if _, ok, _ := e.ownFundingSeen(s); !ok {
 					raw, _ := hex.DecodeString(s.FundRaw)
-					e.d.Backend.Broadcast(raw)
+					e.alt(s).Backend.Broadcast(raw)
 				}
 			}
 		}
@@ -1262,16 +1385,16 @@ func (e *Engine) stepTaker(s *Swap, now int64) error {
 		if !e.dogeDue(s) {
 			return nil
 		}
-		_, confs, err := e.d.Backend.RawTx(s.SpendTx)
+		_, confs, err := e.alt(s).Backend.RawTx(s.SpendTx)
 		if err != nil {
-			if doge.IsNotFound(err) {
+			if altcoin.IsNotFound(err) {
 				raw, _ := hex.DecodeString(s.SpendRaw)
-				_, err = e.d.Backend.Broadcast(raw)
+				_, err = e.alt(s).Backend.Broadcast(raw)
 			}
 			return err
 		}
 		if confs > 0 {
-			e.finish(s, "completed", fmt.Sprintf("Swap complete: you received %s DOGE (less the network fee).", doge.Format(s.Doge)))
+			e.finish(s, "completed", fmt.Sprintf("Swap complete: you received %s %s (less the network fee).", altcoin.Format(s.Doge), s.Ticker()))
 		}
 		return nil
 	}
@@ -1289,7 +1412,7 @@ func (e *Engine) takerInitReady(s *Swap) (bool, error) {
 			return false, err
 		}
 		s.OtherFund, s.OtherValue = fmt.Sprintf("%s:%d", u.TxID, u.Vout), u.Value
-		return u.Confirmations >= DogeConfirmations(s.Doge), nil
+		return u.Confirmations >= e.alt(s).Chain.Confirmations(s.Doge), nil
 	}
 	l, ok := e.v.FindLock(s.TakerV, s.hash())
 	if !ok || l.Status == "pending" {
@@ -1312,11 +1435,11 @@ func (e *Engine) myCoin(s *Swap) string {
 	if (s.Role == "maker") == (s.Dir == DirSellVyrn) {
 		return "VYRN"
 	}
-	return "DOGE"
+	return s.Ticker()
 }
 func (e *Engine) myOtherCoin(s *Swap) string {
 	if e.myCoin(s) == "VYRN" {
-		return "DOGE"
+		return s.Ticker()
 	}
 	return "VYRN"
 }
@@ -1351,7 +1474,7 @@ func (e *Engine) Get(id string) (*Swap, bool) {
 	return &c, true
 }
 
-// Contract returns the swap's Dogecoin contract address and script (for display).
+// Contract returns the swap's other-coin contract address and script (for display).
 func (e *Engine) Contract(s *Swap) (string, string) {
 	if s.TakerD == "" {
 		return "", ""
@@ -1373,12 +1496,21 @@ func (e *Engine) Deadlines(s *Swap) (makerLock, takerLock, takerBy int64) {
 
 // DogeInfo is the wallet's Dogecoin address and balance.
 func (e *Engine) DogeInfo() (addr string, confirmed, pending int64, err error) {
-	k, err := e.d.Key()
+	a, err := e.Alt("DOGE")
 	if err != nil {
 		return "", 0, 0, err
 	}
-	addr = e.d.Net.PKHAddress(k.PKH())
-	us, err := e.d.Backend.UTXOs(addr)
+	return e.CoinInfo(a)
+}
+
+// CoinInfo is the wallet's address and balance on coin a.
+func (e *Engine) CoinInfo(a *Alt) (addr string, confirmed, pending int64, err error) {
+	k, err := a.Key()
+	if err != nil {
+		return "", 0, 0, err
+	}
+	addr = a.Net.PKHAddress(k.PKH())
+	us, err := a.Backend.UTXOs(addr)
 	if err != nil {
 		return addr, 0, 0, err
 	}
@@ -1394,24 +1526,34 @@ func (e *Engine) DogeInfo() (addr string, confirmed, pending int64, err error) {
 
 // SendDoge pays amount from the wallet's Dogecoin to an address.
 func (e *Engine) SendDoge(to string, amount int64) (string, int64, error) {
-	a, err := e.d.Net.Decode(to)
+	a, err := e.Alt("DOGE")
 	if err != nil {
 		return "", 0, err
 	}
-	k, err := e.d.Key()
+	return e.SendCoin(a, to, amount)
+}
+
+// SendCoin pays amount of coin a from the wallet to an address.
+func (e *Engine) SendCoin(ac *Alt, to string, amount int64) (string, int64, error) {
+	c := ac.Chain
+	a, err := ac.Net.Decode(to)
 	if err != nil {
 		return "", 0, err
 	}
-	// never spend DOGE an active swap still has to lock
+	k, err := ac.Key()
+	if err != nil {
+		return "", 0, err
+	}
+	// never spend coins an active swap still has to lock
 	var reserved int64
 	e.mu.Lock()
 	for _, s := range e.st.Swaps {
-		if !s.done() && e.myCoin(s) == "DOGE" && s.FundRaw == "" {
-			reserved += s.Doge + doge.Coin
+		if !s.done() && s.Ticker() == c.Ticker && e.myCoin(s) == c.Ticker && s.FundRaw == "" {
+			reserved += s.Doge + c.FeeReserve
 		}
 	}
 	e.mu.Unlock()
-	us, err := e.d.Backend.UTXOs(e.d.Net.PKHAddress(k.PKH()))
+	us, err := ac.Backend.UTXOs(ac.Net.PKHAddress(k.PKH()))
 	if err != nil {
 		return "", 0, err
 	}
@@ -1422,13 +1564,13 @@ func (e *Engine) SendDoge(to string, amount int64) (string, int64, error) {
 		}
 	}
 	if reserved > 0 && bal-amount < reserved {
-		return "", 0, fmt.Errorf("%s DOGE is needed for your open swaps; you can send at most %s", doge.Format(reserved), doge.Format(max(0, bal-reserved-doge.Coin)))
+		return "", 0, fmt.Errorf("%s %s is needed for your open swaps; you can send at most %s", altcoin.Format(reserved), c.Ticker, altcoin.Format(max(0, bal-reserved-c.FeeReserve)))
 	}
-	tx, fee, err := doge.BuildPayment(k, us, a, amount, false)
+	tx, fee, err := c.BuildPayment(k, us, a, amount, false)
 	if err != nil {
 		return "", 0, err
 	}
-	id, err := e.d.Backend.Broadcast(tx.Bytes())
+	id, err := ac.Backend.Broadcast(tx.Bytes())
 	if err != nil {
 		return "", 0, err
 	}

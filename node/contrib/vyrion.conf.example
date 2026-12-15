@@ -112,12 +112,17 @@ paytxfee=0
 # VYRN unless createlock is given allow_large=true (0 = default 1000):
 #lockmaxamount=1000
 
-# Atomic swaps with Dogecoin (Wallet -> Atomic Swap). The wallet uses a public
-# Dogecoin data service; it signs locally and checks everything it is shown.
-# Default: BlockCypher (free tier ~100 requests/hour). A token raises the limit;
-# dogeapi= points at a Blockbook server instead (e.g. your own).
+# Atomic swaps with Dogecoin, Litecoin and Dash (Wallet -> Atomic Swap). The
+# wallet uses a public data service for each coin; it signs locally and checks
+# everything it is shown. Default: BlockCypher (free tier ~100 requests/hour,
+# shared by all coins). dogeapitoken is used for LTC and DASH too unless they
+# set their own. A Blockbook server URL can replace BlockCypher for any coin.
 #dogeapitoken=
 #dogeapi=https://blockbook.example.org
+#ltcapi=https://blockbook.example.org
+#ltcapitoken=
+#dashapi=https://blockbook.example.org
+#dashapitoken=
 
 # Shared mining pool (PPLNS) on its own Stratum port, next to solo Stratum.
 # Blocks pay the pool, which pays miners from poolminpayout VYRN after

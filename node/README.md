@@ -481,18 +481,23 @@ once and stored, so they can be re-broadcast but never paid twice. The
 official pool: stratum+tcp://vyrionnet.com:3334, page https://vyrionnet.com/pool/.
 Details: [`../docs/POOL.md`](../docs/POOL.md).
 
-## Atomic swaps with Dogecoin (0.22.1)
+## Atomic swaps with Dogecoin, Litecoin and Dash
 
-**Wallet → Atomic Swap** trades VYRN for DOGE (either way) directly with
-another person, using hash locks on Vyrion and a standard CLTV HTLC on
-Dogecoin. The two people only exchange an offer code and an accept code. The
-wallets lock, wait for confirmations, claim and, if someone stops halfway,
-refund automatically. No Dogecoin node is needed: the wallet reads and
-broadcasts through BlockCypher (or `dogeapi=` a Blockbook server) and signs
-locally, with its own Dogecoin key from the recovery phrase. Keep the wallet
-open and unlocked until a swap shows Done. Details:
-[`../docs/SWAP.md`](../docs/SWAP.md). Tested with `go test ./internal/doge
-./internal/swap` and `contrib/e2e-swap.sh` (simulated Dogecoin network).
+**Wallet → Atomic Swap** trades VYRN for DOGE (0.22.1), LTC or DASH (0.22.3)
+either way, directly with another person. The swap uses hash locks on Vyrion
+and a standard CLTV HTLC on the other coin. The two people only exchange an
+offer code and an accept code. The wallets lock, wait for confirmations,
+claim and, if someone stops halfway, refund automatically.
+
+No node of the other coin is needed. The wallet reads and broadcasts through
+BlockCypher (or a Blockbook server set with `dogeapi=`, `ltcapi=`,
+`dashapi=`) and signs locally, with its own key per coin from the recovery
+phrase.
+
+Keep the wallet open and unlocked until a swap shows Done. Details:
+[`../docs/SWAP.md`](../docs/SWAP.md). Tested with
+`go test ./internal/altcoin ./internal/swap` and `contrib/e2e-swap.sh`
+(simulated DOGE, LTC and DASH networks).
 
 ## Public explorer and REST API
 

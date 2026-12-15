@@ -1,6 +1,6 @@
 package chainnode
 
-// Atomic swaps VYRN <-> DOGE (internal/swap): the node side. The adapter
+// Atomic swaps of VYRN against DOGE, LTC and DASH (internal/swap): the node side. The adapter
 // below goes through the same createlock / claimlock / refundlock code as the
 // RPCs, so every wallet safety check applies to swaps too.
 
@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vyrion-network/vyrion-node/internal/altcoin"
 	"github.com/vyrion-network/vyrion-node/internal/blockchain"
-	"github.com/vyrion-network/vyrion-node/internal/doge"
 	"github.com/vyrion-network/vyrion-node/internal/rpc"
 	"github.com/vyrion-network/vyrion-node/internal/swap"
 	"github.com/vyrion-network/vyrion-node/internal/wallet"
@@ -187,26 +187,29 @@ func (a SwapVyrion) Refund(id string) (string, error) {
 	return r.(map[string]any)["txid"].(string), nil
 }
 
-// DogeBackendFor picks the Dogecoin data service from the setting dogeapi:
-// "" or "blockcypher" (mainnet default), or a Blockbook server URL.
-func DogeBackendFor(network, api, token string) (doge.Backend, *doge.Net, error) {
-	n := doge.Mainnet
-	if network != "main" {
-		n = doge.Testnet
-	}
+// DogeBackendFor picks the Dogecoin data service from the setting dogeapi.
+func DogeBackendFor(network, api, token string) (altcoin.Backend, *altcoin.Net, error) {
+	return BackendFor(altcoin.DOGE, network, api, token)
+}
+
+// BackendFor picks coin c's data service from its setting (dogeapi, ltcapi,
+// dashapi): "" or "blockcypher" (the mainnet default), or a Blockbook server
+// URL. Testnets have no default: nil means not set up.
+func BackendFor(c *altcoin.Chain, network, api, token string) (altcoin.Backend, *altcoin.Net, error) {
+	n := c.Net(network)
 	api = strings.TrimSpace(api)
 	switch {
 	case api == "" || api == "blockcypher":
 		if network != "main" {
-			return nil, n, nil // no default service for Dogecoin testnet: set dogeapi
+			return nil, n, nil
 		}
-		return doge.NewBlockCypher(token), n, nil
+		return altcoin.NewBlockCypherFor(c, token), n, nil
 	case strings.HasPrefix(api, "http://") || strings.HasPrefix(api, "https://"):
-		return &doge.Blockbook{Base: strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(api, "blockbook:"), ""), "/")}, n, nil
+		return &altcoin.Blockbook{Base: strings.TrimRight(api, "/")}, n, nil
 	case strings.HasPrefix(api, "blockbook:"):
-		return &doge.Blockbook{Base: strings.TrimRight(strings.TrimPrefix(api, "blockbook:"), "/")}, n, nil
+		return &altcoin.Blockbook{Base: strings.TrimRight(strings.TrimPrefix(api, "blockbook:"), "/")}, n, nil
 	}
-	return nil, n, fmt.Errorf("dogeapi: use blockcypher or a Blockbook server URL (https://...)")
+	return nil, n, fmt.Errorf("%sapi: use blockcypher or a Blockbook server URL (https://...)", strings.ToLower(c.Ticker))
 }
 
 // ---- views and RPCs -----------------------------------------------------------
@@ -216,10 +219,15 @@ var swapStages = []string{"Agree", "Maker locks", "Taker locks", "Claims", "Done
 func (s *Service) swapView(sw *swap.Swap) map[string]any {
 	a := SwapVyrion{s}
 	maker := sw.Role == "maker"
-	youGive, youGet := "VYRN", "DOGE"
-	giveAmt, getAmt := a.Format(sw.Vyrn), doge.Format(sw.Doge)
+	coin := sw.Ticker()
+	chain := altcoin.ChainByTicker(coin)
+	if chain == nil {
+		chain = altcoin.DOGE
+	}
+	youGive, youGet := "VYRN", coin
+	giveAmt, getAmt := a.Format(sw.Vyrn), altcoin.Format(sw.Doge)
 	if (sw.Dir == swap.DirSellVyrn) != maker {
-		youGive, youGet = "DOGE", "VYRN"
+		youGive, youGet = coin, "VYRN"
 		giveAmt, getAmt = getAmt, giveAmt
 	}
 	stage := 0
@@ -242,14 +250,16 @@ func (s *Service) swapView(sw *swap.Swap) map[string]any {
 	if n := len(sw.Events); n > 0 {
 		status = sw.Events[n-1].Msg
 	}
-	price := float64(sw.Doge) / float64(doge.Coin) / (float64(sw.Vyrn) / float64(blockchain.Coin))
+	price := float64(sw.Doge) / float64(altcoin.Coin) / (float64(sw.Vyrn) / float64(blockchain.Coin))
 	v := map[string]any{"id": sw.ID, "role": sw.Role, "direction": sw.Dir, "state": sw.State, "outcome": sw.Outcome,
 		"you_give": giveAmt + " " + youGive, "you_get": getAmt + " " + youGet, "give_coin": youGive, "get_coin": youGet,
-		"vyrn": a.Format(sw.Vyrn), "doge": doge.Format(sw.Doge), "price_doge_per_vyrn": price,
+		"coin": coin, "coin_name": chain.Name, "coin_amount": altcoin.Format(sw.Doge), "price_per_vyrn": price, "tx_explorer": chain.TxExplorer,
+		"vyrn": a.Format(sw.Vyrn), "doge": altcoin.Format(sw.Doge), "price_doge_per_vyrn": price,
 		"stage": stage, "stages": swapStages, "refunding": refund, "status": status, "last_error": sw.LastError,
 		"created": sw.Created, "offer_expires": sw.Expires, "events": sw.Events, "done": sw.State == "done",
 		"maker_vyrn": sw.MakerV, "maker_doge": sw.MakerD, "taker_vyrn": sw.TakerV, "taker_doge": sw.TakerD,
-		"vyrn_lock": sw.VLockID, "vyrn_other_lock": sw.VOtherID, "doge_fund_tx": sw.FundTx, "doge_spend_tx": sw.SpendTx}
+		"vyrn_lock": sw.VLockID, "vyrn_other_lock": sw.VOtherID, "doge_fund_tx": sw.FundTx, "doge_spend_tx": sw.SpendTx,
+		"coin_fund_tx": sw.FundTx, "coin_spend_tx": sw.SpendTx}
 	if s.Swaps == nil {
 	} else if ml, tl, tb := s.Swaps.Deadlines(sw); ml > 0 {
 		v["maker_lock_expires"], v["taker_lock_expires"], v["taker_locks_by"] = ml, tl, tb
@@ -263,20 +273,21 @@ func (s *Service) swapView(sw *swap.Swap) map[string]any {
 	if s.Swaps != nil {
 		if addr, script := s.Swaps.Contract(sw); addr != "" {
 			v["doge_contract"], v["doge_contract_script"] = addr, script
+			v["contract"], v["contract_script"] = addr, script
 		}
 	}
 	return v
 }
 
 func (s *Service) swapReady(W func() *wallet.Wallet) error {
-	if s.Swaps == nil || s.SwapDoge == nil {
+	if s.Swaps == nil {
 		return errors.New("atomic swaps are not available in this node")
 	}
 	if W() != s.Wallet {
 		return errors.New("swaps run in the main wallet: switch to it")
 	}
-	if s.SwapDoge.Backend == nil {
-		return errors.New("no Dogecoin data service is set for this network (setting dogeapi)")
+	if len(s.Swaps.Alts()) == 0 {
+		return errors.New("no coin data service is set for this network (settings dogeapi, ltcapi, dashapi)")
 	}
 	if !s.P.LockActiveAt(s.Chain.Height() + 1) {
 		return fmt.Errorf("swaps start with hash locks at block %d", s.P.LockHeight)
@@ -298,40 +309,91 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		}
 		return v, nil
 	}
-	add("dogeinfo", "dogeinfo\nThis wallet's Dogecoin (for atomic swaps): address, confirmed and pending balance. The key comes from the wallet seed, so the wallet backup covers it.", func(p []json.RawMessage) (any, error) {
-		if err := s.swapReady(W); err != nil {
-			return nil, err
-		}
-		addr, c, pend, err := s.Swaps.DogeInfo()
-		out := map[string]any{"address": addr, "balance": doge.Format(c), "pending": doge.Format(pend), "service": s.SwapDoge.Backend.Name()}
+	coinView := func(a *swap.Alt) map[string]any {
+		addr, c, pend, err := s.Swaps.CoinInfo(a)
+		ch := a.Chain
+		out := map[string]any{"coin": ch.Ticker, "name": ch.Name, "address": addr, "balance": altcoin.Format(c), "pending": altcoin.Format(pend),
+			"service": a.Backend.Name(), "min_swap": altcoin.Format(ch.MinSwap), "max_swap": altcoin.Format(ch.MaxSwap),
+			"fee_reserve": altcoin.Format(ch.FeeReserve), "tx_explorer": ch.TxExplorer}
 		if err != nil {
 			out["error"] = err.Error()
 		}
-		return out, nil
-	})
-	add("dogesend", "dogesend \"doge_address\" amount\nSend DOGE from this wallet's Dogecoin balance (the network fee is added, about 0.2 DOGE).", func(p []json.RawMessage) (any, error) {
-		if err := s.swapReady(W); err != nil {
-			return nil, err
-		}
-		to, err := str(p, 0, "Dogecoin address")
+		return out
+	}
+	send := func(a *swap.Alt, p []json.RawMessage, i int) (any, error) {
+		to, err := str(p, i, a.Chain.Name+" address")
 		if err != nil {
 			return nil, err
 		}
-		amt, err := str(p, 1, "amount")
+		amt, err := str(p, i+1, "amount")
 		if err != nil {
 			return nil, err
 		}
-		k, err := doge.ParseAmount(strings.TrimSpace(amt))
+		k, err := altcoin.ParseAmount(strings.TrimSpace(amt))
 		if err != nil {
 			return nil, rpc.ParamError{Msg: "amount: " + err.Error()}
 		}
-		id, fee, err := s.Swaps.SendDoge(strings.TrimSpace(to), k)
+		id, fee, err := s.Swaps.SendCoin(a, strings.TrimSpace(to), k)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"txid": id, "fee": doge.Format(fee)}, nil
+		return map[string]any{"txid": id, "fee": altcoin.Format(fee), "coin": a.Chain.Ticker}, nil
+	}
+	alt := func(p []json.RawMessage, i int) (*swap.Alt, error) {
+		t := ""
+		if i < len(p) {
+			t, _ = rpc.String(p, i, "", false)
+		}
+		return s.Swaps.Alt(t)
+	}
+	add("coininfo", "coininfo ( \"coin\" )\nThis wallet's coins for atomic swaps (DOGE, LTC, DASH): address, confirmed and pending balance, swap limits. Each coin's key comes from the wallet seed, so the wallet backup covers them. Without a coin: all of them.", func(p []json.RawMessage) (any, error) {
+		if err := s.swapReady(W); err != nil {
+			return nil, err
+		}
+		if len(p) > 0 {
+			a, err := alt(p, 0)
+			if err != nil {
+				return nil, err
+			}
+			return coinView(a), nil
+		}
+		out := []map[string]any{}
+		for _, a := range s.Swaps.Alts() {
+			out = append(out, coinView(a))
+		}
+		return out, nil
 	})
-	add("swapoffer", "swapoffer \"sell_vyrn|sell_doge\" vyrn_amount doge_amount\nMake an atomic swap offer: sell_vyrn gives VYRN for DOGE, sell_doge gives DOGE for VYRN. Returns an offer code to send to the other person (valid 1 hour).", func(p []json.RawMessage) (any, error) {
+	add("coinsend", "coinsend \"coin\" \"address\" amount\nSend DOGE, LTC or DASH from this wallet's balance of that coin (the network fee is added). Litecoin can pay ltc1 addresses too.", func(p []json.RawMessage) (any, error) {
+		if err := s.swapReady(W); err != nil {
+			return nil, err
+		}
+		a, err := alt(p, 0)
+		if err != nil {
+			return nil, err
+		}
+		return send(a, p, 1)
+	})
+	add("dogeinfo", "dogeinfo\nThis wallet's Dogecoin (for atomic swaps): address, confirmed and pending balance. Same as coininfo DOGE.", func(p []json.RawMessage) (any, error) {
+		if err := s.swapReady(W); err != nil {
+			return nil, err
+		}
+		a, err := s.Swaps.Alt("DOGE")
+		if err != nil {
+			return nil, err
+		}
+		return coinView(a), nil
+	})
+	add("dogesend", "dogesend \"doge_address\" amount\nSend DOGE from this wallet's Dogecoin balance (the network fee is added, about 0.2 DOGE). Same as coinsend DOGE.", func(p []json.RawMessage) (any, error) {
+		if err := s.swapReady(W); err != nil {
+			return nil, err
+		}
+		a, err := s.Swaps.Alt("DOGE")
+		if err != nil {
+			return nil, err
+		}
+		return send(a, p, 0)
+	})
+	add("swapoffer", "swapoffer \"sell_vyrn|buy_vyrn\" vyrn_amount coin_amount ( \"coin\" )\nMake an atomic swap offer against DOGE (default), LTC or DASH: sell_vyrn gives VYRN for the coin, buy_vyrn gives the coin for VYRN (sell_doge, sell_ltc and sell_dash also work). Returns an offer code to send to the other person (valid 1 hour).", func(p []json.RawMessage) (any, error) {
 		if err := s.swapReady(W); err != nil {
 			return nil, err
 		}
@@ -339,23 +401,41 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		if err != nil {
 			return nil, err
 		}
-		dir := map[string]string{"sell_vyrn": swap.DirSellVyrn, "sell_doge": swap.DirSellDoge}[strings.TrimSpace(d)]
+		d = strings.ToLower(strings.TrimSpace(d))
+		coin := ""
+		dir := map[string]string{"sell_vyrn": swap.DirSellVyrn, "buy_vyrn": swap.DirSellDoge}[d]
+		if dir == "" && strings.HasPrefix(d, "sell_") { // sell_doge, sell_ltc, sell_dash
+			if c := altcoin.ChainByTicker(strings.TrimPrefix(d, "sell_")); c != nil {
+				dir, coin = swap.DirSellDoge, c.Ticker
+			}
+		}
 		if dir == "" {
-			return nil, rpc.ParamError{Msg: "direction is sell_vyrn or sell_doge"}
+			return nil, rpc.ParamError{Msg: "direction is sell_vyrn or buy_vyrn"}
+		}
+		if len(p) > 3 {
+			c, _ := rpc.String(p, 3, "", false)
+			if coin != "" && altcoin.ChainByTicker(c) != altcoin.ChainByTicker(coin) {
+				return nil, rpc.ParamError{Msg: "the direction and the coin disagree"}
+			}
+			coin = c
+		}
+		a, err := s.Swaps.Alt(coin)
+		if err != nil {
+			return nil, err
 		}
 		v, err := amountParam(p, 1)
 		if err != nil {
 			return nil, err
 		}
-		dstr, err := str(p, 2, "DOGE amount")
+		dstr, err := str(p, 2, a.Chain.Ticker+" amount")
 		if err != nil {
 			return nil, err
 		}
-		dg, err := doge.ParseAmount(strings.TrimSpace(dstr))
+		dg, err := altcoin.ParseAmount(strings.TrimSpace(dstr))
 		if err != nil {
-			return nil, rpc.ParamError{Msg: "DOGE amount: " + err.Error()}
+			return nil, rpc.ParamError{Msg: a.Chain.Ticker + " amount: " + err.Error()}
 		}
-		sw, err := s.Swaps.NewOffer(dir, v, dg)
+		sw, err := s.Swaps.NewOfferCoin(a.Chain.Ticker, dir, v, dg)
 		if err != nil {
 			return nil, err
 		}
@@ -374,7 +454,10 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 			return nil, err
 		}
 		v := s.swapView(sw)
-		v["doge_confirmations"] = swap.DogeConfirmations(sw.Doge)
+		if c := altcoin.ChainByTicker(sw.Ticker()); c != nil {
+			v["doge_confirmations"] = c.Confirmations(sw.Doge) // 0.22.1 name
+			v["coin_confirmations"] = c.Confirmations(sw.Doge)
+		}
 		v["vyrn_confirmations"] = RecommendedConfirmations(sw.Vyrn)
 		return v, nil
 	})

@@ -76,6 +76,10 @@ src/, scripts/    earlier Internet Computer prototype of the agents and AI-work
 - Several independent seed nodes; public explorer.
 - Legal review of the launch (see the listing package).
 
+## Changes
+
+What changed in each release: [CHANGELOG.md](CHANGELOG.md).
+
 ## License
 
 MIT: see [LICENSE](LICENSE). Bundled third-party code keeps its own licence (listed in `node/contrib/THIRD_PARTY_NOTICES.txt`; the Dogecoin signing library in `node/third_party/secp256k1` is ISC).

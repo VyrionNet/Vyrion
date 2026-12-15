@@ -2,13 +2,14 @@ package swap
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/vyrion-network/vyrion-node/internal/doge"
+	"github.com/vyrion-network/vyrion-node/internal/altcoin"
 )
 
 // ---- fakes ----------------------------------------------------------------------
@@ -61,9 +62,9 @@ type fakeB struct{ bal map[string]int64 }
 
 func (b *fakeB) Name() string           { return "fake" }
 func (b *fakeB) Height() (int64, error) { return 100, nil }
-func (b *fakeB) UTXOs(a string) ([]doge.UTXO, error) {
+func (b *fakeB) UTXOs(a string) ([]altcoin.UTXO, error) {
 	if v := b.bal[a]; v > 0 {
-		return []doge.UTXO{{TxID: strings.Repeat("ab", 32), Value: v, Confirmations: 20}}, nil
+		return []altcoin.UTXO{{TxID: strings.Repeat("ab", 32), Value: v, Confirmations: 20}}, nil
 	}
 	return nil, nil
 }
@@ -74,22 +75,36 @@ func (b *fakeB) Broadcast(raw []byte) (string, error)  { return "", errors.New("
 type party struct {
 	e    *Engine
 	v    *fakeV
-	addr string
+	addr string            // Dogecoin
+	ad   map[string]string // by ticker
 }
 
 func newParty(t *testing.T, name string, b *fakeB, now *time.Time) party {
 	t.Helper()
-	k, err := doge.KeyFromSeed([]byte("seed of "+name+" padded to at least 32 bytes"), 0)
+	k, err := altcoin.KeyFromSeed([]byte("seed of "+name+" padded to at least 32 bytes"), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	v := newFakeV(name)
-	e, err := Open(t.TempDir(), v, &Dogecoin{Net: doge.Testnet, Backend: b, Key: func() (doge.Key, error) { return k, nil }}, nil)
+	var alts []*Alt
+	ad := map[string]string{}
+	for _, c := range altcoin.Chains {
+		kc, err := altcoin.KeyFromSeedTag([]byte("seed of "+name+" padded to at least 32 bytes"), c.KeyTag, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alts = append(alts, &Alt{Chain: c, Net: c.Test, Backend: b, Key: func() (altcoin.Key, error) { return kc, nil }})
+		ad[c.Ticker] = c.Test.PKHAddress(kc.PKH())
+	}
+	e, err := Open(t.TempDir(), v, alts, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.Now = func() time.Time { return *now }
-	return party{e, v, doge.Testnet.PKHAddress(k.PKH())}
+	if ad["DOGE"] != altcoin.Testnet.PKHAddress(k.PKH()) {
+		t.Fatal("Dogecoin key differs from 0.22.1")
+	}
+	return party{e, v, ad["DOGE"], ad}
 }
 
 const vy = 100_000_000
@@ -99,7 +114,11 @@ func setup(t *testing.T) (a, b party, now *time.Time) {
 	now = &n
 	be := &fakeB{bal: map[string]int64{}}
 	a, b = newParty(t, "alice", be, now), newParty(t, "bob", be, now)
-	be.bal[a.addr], be.bal[b.addr] = 500*doge.Coin, 500*doge.Coin
+	for _, p := range []party{a, b} {
+		for _, ad := range p.ad {
+			be.bal[ad] = 500 * altcoin.Coin
+		}
+	}
 	return
 }
 
@@ -171,7 +190,7 @@ func TestDogeConfirmations(t *testing.T) {
 		doge int64
 		want int
 	}{{10, 10}, {10_000, 10}, {10_001, 30}, {100_000, 30}, {100_001, 60}} {
-		if got := DogeConfirmations(c.doge * doge.Coin); got != c.want {
+		if got := DogeConfirmations(c.doge * altcoin.Coin); got != c.want {
 			t.Errorf("%d DOGE: %d confirmations, want %d", c.doge, got, c.want)
 		}
 	}
@@ -192,17 +211,17 @@ func TestAgreement(t *testing.T) {
 		{DirSellDoge, 10, 600, "you need"},
 		{"x", 10, 50, "direction"},
 	} {
-		if _, err := a.e.NewOffer(c.dir, uint64(c.v)*vy, c.d*doge.Coin); err == nil || !strings.Contains(err.Error(), c.msg) {
+		if _, err := a.e.NewOffer(c.dir, uint64(c.v)*vy, c.d*altcoin.Coin); err == nil || !strings.Contains(err.Error(), c.msg) {
 			t.Errorf("offer %+v: %v", c, err)
 		}
 	}
 	a.v.unlocked = false
-	if _, err := a.e.NewOffer(DirSellVyrn, 10*vy, 50*doge.Coin); err == nil {
+	if _, err := a.e.NewOffer(DirSellVyrn, 10*vy, 50*altcoin.Coin); err == nil {
 		t.Fatal("offer from a locked wallet")
 	}
 	a.v.unlocked = true
 
-	s, err := a.e.NewOffer(DirSellVyrn, 10*vy, 50*doge.Coin)
+	s, err := a.e.NewOffer(DirSellVyrn, 10*vy, 50*altcoin.Coin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +229,7 @@ func TestAgreement(t *testing.T) {
 		t.Fatalf("own offer: %v", err)
 	}
 	p, err := b.e.Preview(s.OfferCode)
-	if err != nil || p.Vyrn != 10*vy || p.Doge != 50*doge.Coin || p.MakerD != a.addr {
+	if err != nil || p.Vyrn != 10*vy || p.Doge != 50*altcoin.Coin || p.MakerD != a.addr {
 		t.Fatalf("preview: %v %+v", err, p)
 	}
 	if len(b.e.List()) != 0 {
@@ -283,7 +302,7 @@ func TestAgreement(t *testing.T) {
 	}
 
 	// swaps survive a restart
-	re, err := Open(a.e.dir, a.v, a.e.d, nil)
+	re, err := Open(a.e.dir, a.v, a.e.Alts(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +313,7 @@ func TestAgreement(t *testing.T) {
 
 func TestDogeSellerNeedsBalance(t *testing.T) {
 	a, b, _ := setup(t)
-	s, err := a.e.NewOffer(DirSellVyrn, 10*vy, 499*doge.Coin+doge.Coin/2)
+	s, err := a.e.NewOffer(DirSellVyrn, 10*vy, 499*altcoin.Coin+altcoin.Coin/2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,12 +321,101 @@ func TestDogeSellerNeedsBalance(t *testing.T) {
 	if _, err := b.e.Accept(s.OfferCode); err == nil || !strings.Contains(err.Error(), "you need") {
 		t.Fatalf("taker without enough DOGE: %v", err)
 	}
-	s2, err := a.e.NewOffer(DirSellDoge, 10*vy, 50*doge.Coin)
+	s2, err := a.e.NewOffer(DirSellDoge, 10*vy, 50*altcoin.Coin)
 	if err != nil {
 		t.Fatal(err)
 	}
 	b.v.spend = 5 * vy
 	if _, err := b.e.Accept(s2.OfferCode); err == nil || !strings.Contains(err.Error(), "you need") {
 		t.Fatalf("taker without enough VYRN: %v", err)
+	}
+}
+
+// Litecoin and Dash: version-2 codes carrying the coin, each coin's own
+// limits and addresses, and no mixing of coins between offer and accept.
+func TestOtherCoins(t *testing.T) {
+	a, b, _ := setup(t)
+	for _, c := range []*altcoin.Chain{altcoin.LTC, altcoin.DASH} {
+		if _, err := a.e.NewOfferCoin(c.Ticker, DirSellVyrn, 10*vy, c.MinSwap-1); err == nil || !strings.Contains(err.Error(), c.Ticker) {
+			t.Fatalf("%s below minimum: %v", c.Ticker, err)
+		}
+		s, err := a.e.NewOfferCoin(strings.ToLower(c.Ticker), DirSellVyrn, 10*vy, c.MinSwap*3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Coin != c.Ticker || s.MakerD != a.ad[c.Ticker] {
+			t.Fatalf("%s offer: %+v", c.Ticker, s)
+		}
+		var o offerCode
+		if err := decodeCode(codePrefixOff, s.OfferCode, &o); err != nil || o.V != 2 || o.Coin != c.Ticker {
+			t.Fatalf("%s code: v%d %q %v", c.Ticker, o.V, o.Coin, err)
+		}
+		// what a 0.22.1 wallet does with it: it only takes version 1
+		if o.V == 1 {
+			t.Fatal("a 0.22.1 wallet would read this as a Dogecoin offer")
+		}
+		p, err := b.e.Preview(s.OfferCode)
+		if err != nil || p.Ticker() != c.Ticker {
+			t.Fatalf("%s preview: %v", c.Ticker, err)
+		}
+		acc, err := b.e.Accept(s.OfferCode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if acc.TakerD != b.ad[c.Ticker] {
+			t.Fatalf("%s taker address %s", c.Ticker, acc.TakerD)
+		}
+		var ac acceptCode
+		if err := decodeCode(codePrefixAcc, acc.AcceptCode, &ac); err != nil || ac.V != 2 || ac.Coin != c.Ticker {
+			t.Fatalf("%s accept code: %v", c.Ticker, err)
+		}
+		// the same accept code relabelled as another coin, or as a v1 (Dogecoin) code, is refused
+		for _, m := range []func(*acceptCode){
+			func(x *acceptCode) { x.Coin = "DOGE" },
+			func(x *acceptCode) { x.V, x.Coin = 1, "" },
+			func(x *acceptCode) { x.Coin = "BTC" },
+			func(x *acceptCode) { x.V = 3 },
+		} {
+			x := ac
+			m(&x)
+			if _, err := a.e.Start(encodeCode(codePrefixAcc, x)); err == nil {
+				t.Fatalf("%s: changed accept code %+v used", c.Ticker, x)
+			}
+		}
+		// a Dogecoin address in a Litecoin/Dash accept code is refused
+		x := ac
+		x.TakerD = b.ad["DOGE"]
+		if _, err := a.e.Start(encodeCode(codePrefixAcc, x)); err == nil {
+			t.Fatalf("%s accepted a Dogecoin address", c.Ticker)
+		}
+		st, err := a.e.Start(acc.AcceptCode)
+		if err != nil {
+			t.Fatalf("%s start: %v", c.Ticker, err)
+		}
+		if addr, _ := a.e.Contract(st); addr == "" {
+			t.Fatalf("%s: no contract address", c.Ticker)
+		} else if _, err := c.Test.Decode(addr); err != nil {
+			t.Fatalf("%s contract address %s: %v", c.Ticker, addr, err)
+		}
+	}
+	// an offer for a coin the wallet is not set up for
+	solo, err := Open(t.TempDir(), newFakeV("carol"), []*Alt{a.e.alts["DOGE"]}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := a.e.NewOfferCoin("DASH", DirSellVyrn, 10*vy, altcoin.DASH.MinSwap*2)
+	if _, err := solo.Preview(s.OfferCode); err == nil || !strings.Contains(err.Error(), "not set up") {
+		t.Fatalf("unset coin: %v", err)
+	}
+	if _, err := a.e.NewOfferCoin("BTC", DirSellVyrn, 10*vy, altcoin.Coin); err == nil {
+		t.Fatal("unknown coin")
+	}
+	// version-1 offer codes stay Dogecoin and carry no coin field (0.22.1 reads them)
+	d, _ := a.e.NewOffer(DirSellVyrn, 10*vy, 50*altcoin.Coin)
+	var o offerCode
+	_ = decodeCode(codePrefixOff, d.OfferCode, &o)
+	raw, _ := json.Marshal(o)
+	if o.V != 1 || strings.Contains(string(raw), `"coin"`) || d.Coin != "" || d.Ticker() != "DOGE" {
+		t.Fatalf("Dogecoin offer is not 0.22.1-compatible: %s", raw)
 	}
 }

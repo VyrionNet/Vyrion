@@ -78,7 +78,7 @@ The lock id is the txid of the transaction that created it. Public API:
 
 ## Atomic swap with Litecoin or Dogecoin
 
-From 0.22.1 the wallet does all of this for Dogecoin by itself (Wallet → Atomic Swap, two copy-paste codes): see [SWAP.md](SWAP.md). This section describes the manual steps, for other coins or your own tools.
+The wallet does all of this by itself for Dogecoin (from 0.22.1), Litecoin and Dash (from 0.22.3): Wallet → Atomic Swap, two copy-paste codes; see [SWAP.md](SWAP.md). This section describes the manual steps, for other coins or your own tools.
 
 Two people, **Alice** (has VYRN, wants LTC) and **Bob** (has LTC, wants VYRN).
 The party who makes the secret is the **initiator**; here Alice.

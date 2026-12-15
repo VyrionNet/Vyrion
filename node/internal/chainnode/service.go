@@ -46,8 +46,7 @@ type Service struct {
 	Mempool *blockchain.Mempool
 	Stratum *stratum.Server // nil if disabled
 	// Swaps runs VYRN <-> DOGE atomic swaps for the main wallet (nil if none).
-	Swaps    *swap.Engine
-	SwapDoge *swap.Dogecoin
+	Swaps *swap.Engine
 	// Pool is the shared mining pool (nil if disabled); PoolStratum its server.
 	Pool        *pool.Pool
 	PoolStratum *stratum.Server
