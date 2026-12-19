@@ -960,6 +960,12 @@ func startSwaps(cfg *config.Config, params *blockchain.Params, svc *chainnode.Se
 		alts = append(alts, &swap.Alt{Chain: altcoin.XRP, Net: net, XRPL: x,
 			Key: func() (altcoin.Key, error) { return svc.Wallet.AltKey(altcoin.XRP.KeyTag, 0) }})
 	}
+	if h, net, err := chainnode.HorizonFor(params.Name, cfg.XlmAPI); err != nil {
+		return err
+	} else if h != nil {
+		alts = append(alts, &swap.Alt{Chain: altcoin.XLM, Net: net, Horizon: h,
+			Key: func() (altcoin.Key, error) { return svc.Wallet.AltKey(altcoin.XLM.KeyTag, 0) }})
+	}
 	dir := filepath.Join(cfg.DataDir, "swaps")
 	if params.Name != "main" {
 		dir += "-" + params.Name

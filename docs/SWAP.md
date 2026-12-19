@@ -1,7 +1,8 @@
-# Atomic swaps: VYRN ⇄ DOGE, LTC, DASH, BCH, XRP
+# Atomic swaps: VYRN ⇄ DOGE, LTC, DASH, BCH, XRP, XLM
 
 Two people trade VYRN for Dogecoin (0.22.1), Litecoin or Dash (0.22.3),
-Bitcoin Cash or XRP (0.22.4) directly, without an exchange or a middleman.
+Bitcoin Cash or XRP (0.22.4), or Stellar (0.22.5) directly, without an
+exchange or a middleman.
 Each side locks coins on its own chain, under the same SHA-256 hash:
 
 - VYRN goes in a hash lock ([HASHLOCKS.md](HASHLOCKS.md), consensus 7, block 27,500).
@@ -9,6 +10,8 @@ Each side locks coins on its own chain, under the same SHA-256 hash:
   `OP_CHECKLOCKTIMEVERIFY`.
 - XRP goes in an XRP Ledger escrow: a PREIMAGE-SHA-256 condition on the same
   hash, with `CancelAfter` at the deadline (see "XRP" below).
+- XLM goes in a Stellar escrow account whose only signers are the same hash,
+  the receiver's key and a pre-authorized refund (see "Stellar" below).
 
 Either both sides claim, or both locks expire and go back to their owners.
 The wallet does every step automatically; the people only exchange two codes.
@@ -41,17 +44,17 @@ Time limits, checked by both wallets:
 
 ## The coins
 
-| | Dogecoin | Litecoin | Dash | Bitcoin Cash | XRP |
-|---|---|---|---|---|---|
-| Your address starts with | D | L | X | bitcoincash:q | r |
-| Swap size | 10 – 1,000,000 DOGE | 0.02 – 10,000 LTC | 0.05 – 50,000 DASH | 0.01 – 5,000 BCH | 10 – 1,000,000 XRP |
-| Confirmations waited for | 10 up to 10,000 DOGE, 30 up to 100,000, then 60 | 6 up to 50 LTC, 12 up to 500, then 24 | 6 up to 200 DASH, 12 up to 2,000, then 24 | 6 up to 10 BCH, 10 up to 100, then 15 | 1 validated ledger (final) |
-| Fee the wallet pays | 1 DOGE/kB (about 0.2–0.4 DOGE a transaction) | 0.0003 LTC/kB | 0.0001 DASH/kB | 2 sat/byte | the ledger's current fee (12 drops normally; a claim about 360) |
-| Smallest output (also change) | 1 DOGE | 0.001 LTC | 0.0001 DASH | 0.00001 BCH | – |
-| Kept on top of a swap | 1 DOGE | 0.001 LTC | 0.001 DASH | 0.0001 BCH | the 0.2 XRP an open escrow holds, and fees |
-| Can send to | D, A, 9 | L, M, 3, ltc1 (not MWEB) | X, 7 | CashAddr (q, p, z, r; with or without `bitcoincash:`), or legacy 1, 3 | r (with an optional destination tag; not X-addresses) |
-| Data service | BlockCypher | BlockCypher | BlockCypher | public Electrum servers | public XRP Ledger servers |
-| Settings | `dogeapi`, `dogeapitoken` | `ltcapi`, `ltcapitoken` | `dashapi`, `dashapitoken` | `bchapi` | `xrpapi` |
+| | Dogecoin | Litecoin | Dash | Bitcoin Cash | XRP | Stellar |
+|---|---|---|---|---|---|---|
+| Your address starts with | D | L | X | bitcoincash:q | r | G |
+| Swap size | 10 – 1,000,000 DOGE | 0.02 – 10,000 LTC | 0.05 – 50,000 DASH | 0.01 – 5,000 BCH | 10 – 1,000,000 XRP | 20 – 5,000,000 XLM |
+| Confirmations waited for | 10 up to 10,000 DOGE, 30 up to 100,000, then 60 | 6 up to 50 LTC, 12 up to 500, then 24 | 6 up to 200 DASH, 12 up to 2,000, then 24 | 6 up to 10 BCH, 10 up to 100, then 15 | 1 validated ledger (final) | 1 closed ledger (final) |
+| Fee the wallet pays | 1 DOGE/kB (about 0.2–0.4 DOGE a transaction) | 0.0003 LTC/kB | 0.0001 DASH/kB | 2 sat/byte | the ledger's current fee (12 drops normally; a claim about 360; at most 0.05 XRP, a claim at most 1 XRP) | the going rate per operation (100 stroops normally, at most 0.001 XLM) |
+| Smallest output (also change) | 1 DOGE | 0.001 LTC | 0.0001 DASH | 0.00001 BCH | – | – |
+| Kept on top of a swap | 1 DOGE | 0.001 LTC | 0.001 DASH | 0.0001 BCH | the 0.2 XRP an open escrow holds, and fees | the escrow account's 2.51 XLM (returned), and fees |
+| Can send to | D, A, 9 | L, M, 3, ltc1 (not MWEB) | X, 7 | CashAddr (q, p, z, r; with or without `bitcoincash:`), or legacy 1, 3 | r (with an optional destination tag; not X-addresses) | G (with an optional memo; not M-addresses) |
+| Data service | BlockCypher | BlockCypher | BlockCypher | public Electrum servers | public XRP Ledger servers | public Horizon servers |
+| Settings | `dogeapi`, `dogeapitoken` | `ltcapi`, `ltcapitoken` | `dashapi`, `dashapitoken` | `bchapi` | `xrpapi` | `xlmapi` |
 
 VYRN: from 1 VYRN up to `lockmaxamount` (default 1,000). Confirmations as for
 hash locks: 30 up to 100 VYRN, 120 up to 1,000, 360 up to 10,000, otherwise
@@ -115,6 +118,15 @@ XRP rules to know:
 - **Sending:** `coinsend XRP r… amount tag` takes the destination tag an
   exchange asks for. X-addresses are refused with a note to use the r…
   address and tag.
+- **Failed transactions:** the ledger can record a transaction as failed
+  (a `tec…` result): it used its sequence number and fee but did nothing
+  else. The wallet never counts it as done, and waits 30 minutes before
+  signing again, so a lasting problem does not spend fees over and over. It
+  also never sends a claim after the deadline or a refund before it, and a
+  receiver needs a little XRP above the reserve for the claim fee.
+- **Finding the claim:** the wallet reads the escrow owner's history forward
+  from the ledger the escrow was made in, page by page, so a busy account
+  cannot hide the claim (and its secret).
 - **Transactions expire, and are never doubled.** Each XRP transaction has
   the account's sequence number, which can be used once, and a last ledger
   after which it can no longer be applied (about 80 seconds here). A stored
@@ -127,6 +139,86 @@ XRP rules to know:
 - **Encoding and signing** use the XRP Ledger's binary format and
   secp256k1. They are checked against ripple-binary-codec's official escrow
   vectors and a real signed EscrowFinish (signature and transaction hash).
+
+## Stellar
+
+Stellar has no escrow object, but its accounts can have several signers
+with weights, signers that are a SHA-256 hash (the "signature" is the
+preimage), and pre-authorized transactions. A swap's XLM lock is a new
+**escrow account** E that the payer creates and funds in one transaction:
+
+1. `CreateAccount` E with the swap amount plus E's reserve (2.5 XLM for its
+   minimum balance and 0.01 XLM for the refund fee).
+2. `BumpSequence` E to a number chosen in advance: `(current ledger + 120)
+   << 32`. The transaction is valid for 60 seconds only, so E is created
+   well before that ledger and the bump always applies. Knowing E's
+   sequence lets the payer pre-authorize E's refund in the same
+   transaction.
+3. `SetOptions` on E, three signers:
+   - the **refund**, weight 2: a pre-authorized transaction that merges E
+     back to the payer, valid only from the deadline on;
+   - **hashX** of the swap hash, weight 1;
+   - the **receiver's key**, weight 1;
+
+   and E's own key gets weight 0, with all thresholds 2.
+
+The receiver claims with a transaction signed by its key **and** the secret:
+a payment of the amount from E to itself, and a merge of E (its reserve) back
+to the payer. The claim publishes the secret as one of the transaction's
+signatures, and the payer's wallet reads it there. After the deadline the
+payer's wallet submits the refund; anyone could.
+
+Why this is safe:
+
+- **The secret alone moves nothing.** Once the payer of the VYRN side claims,
+  the secret is public. Every operation on E needs weight 2: the secret
+  (1) plus the receiver's signature (1), or the pre-authorized refund (2).
+  E's own key has no power left.
+- **The payer cannot take it back early.** The only other signer is the
+  refund, which the network accepts only from the deadline on.
+- **The receiver checks E in full** before locking anything: exactly these
+  three signers with these weights, E's own key at 0, thresholds 2/2/2, no
+  other entries or sponsorships, enough XLM for the amount plus E's minimum
+  balance, and that the pre-authorized refund is exactly a merge to the
+  payer at the swap's deadline with E's current sequence number.
+- **A refund is only sent when it will apply.** It is E's one
+  pre-authorized transaction: if it went into a ledger and failed, its
+  sequence number would be used up for good. So the wallet sends it only
+  when E's sequence is below the ledger's (the merge rule) and the payer's
+  account exists to receive it. The wallet itself never deletes your
+  Stellar account.
+
+Stellar rules to know:
+
+- **Activation:** an address exists once it holds the minimum balance (1 XLM
+  as of 2024; the wallet reads the base reserve from the ledger). The
+  receiver's own account sends the claim and pays its fee, so a wallet that
+  will receive XLM in a swap must be activated, with a little extra. The
+  first payment to a new address creates it and must be at least 1 XLM.
+- **Escrow reserve:** the escrow account holds about 2.51 XLM besides the
+  swap. It goes back to the payer with the claim or the refund.
+- **Timing:** a claim is possible a few minutes after the lock (once the
+  ledger passes E's sequence); swaps take longer than that anyway.
+- **Finality:** a closed ledger (about 5 seconds) is final.
+- **Sending:** `coinsend XLM G… amount memo` takes the memo an exchange asks
+  for: a number (memo id) or a text of up to 28 bytes. Muxed `M…` addresses
+  are refused with a note to use the `G…` address and memo.
+- **Transactions expire, and are never doubled.** Each transaction has the
+  account's sequence number, which can be used once, and a time after which
+  it can no longer apply (60 seconds here). One that expired unapplied is
+  signed again; one that applied stays applied. A transaction the ledger
+  records as failed is not counted as done, and the wallet waits before
+  trying again.
+- **Amounts:** XLM has 7 decimals (stroops), and offers are limited to that.
+  1 XLM = 100,000,000 swap units = 10,000,000 stroops.
+- **Keys:** the wallet's Stellar key is an ed25519 key derived from its
+  coin key, so the recovery phrase covers it. E's key is derived from the
+  payer's key and the swap, and has no power once E is set up.
+- **Encoding and signing** use Stellar's XDR and ed25519. They are checked
+  byte for byte against signed transactions from the Stellar Go SDK's own
+  tests (create account, payment, merge, bump sequence, signers, hashX,
+  pre-authorized transactions) and against the escrow transactions built
+  with the SDK's own XDR types.
 
 ## If someone stops halfway
 
@@ -164,6 +256,9 @@ and the secrets come from the wallet seed.
   - XRP uses the public XRP Ledger servers (xrplcluster.com, s1/s2.ripple.com)
     by default. `xrpapi=https://…,https://…` picks others, for example your
     own `rippled`.
+  - Stellar uses the public Horizon servers of the Stellar Development
+    Foundation and LOBSTR by default. `xlmapi=https://…,https://…` picks
+    others, for example your own Horizon.
   - **What the service is trusted for.** The wallet signs locally, so a
     service never holds or redirects your keys. It checks every transaction
     it builds, and every transaction of the other side it is shown (amount,
@@ -173,7 +268,7 @@ and the secrets come from the wallet seed.
     lock exists when it does not. The wallet would then lock its own coins,
     and the other person could take them. This only matters when the other
     person locks the other coin first (you sell VYRN to an offer maker who
-    pays in DOGE, LTC, DASH, BCH or XRP). For large swaps of that kind, point
+    pays in DOGE, LTC, DASH, BCH, XRP or XLM). For large swaps of that kind, point
     the setting at a server you run yourself or trust. VYRN locks are always
     checked by your own node.
 - **The wallet only makes legacy transactions** (P2PKH and P2SH). These are
@@ -189,11 +284,11 @@ and the secrets come from the wallet seed.
 
 - **Dogecoin swaps** use version-1 codes, exactly as in 0.22.1. 0.22.1,
   0.22.2 and 0.22.3 wallets can swap DOGE with each other.
-- **Litecoin, Dash, Bitcoin Cash and XRP swaps** use version-2 codes that
+- **Litecoin, Dash, Bitcoin Cash, XRP and Stellar swaps** use version-2 codes that
   name the coin. An older wallet refuses them with "made by a newer wallet:
   update this wallet", or "update this wallet" for a coin it does not know.
   It can never mistake one for a Dogecoin code. Both people need 0.22.3 for
-  LTC and DASH, and 0.22.4 for BCH and XRP.
+  LTC and DASH, 0.22.4 for BCH and XRP, and 0.22.5 for XLM.
 - An accept code must name the same coin as its offer. Both sides' addresses
   must be plain key addresses of that coin's network.
 
@@ -201,10 +296,10 @@ and the secrets come from the wallet seed.
 
 | RPC | What |
 |---|---|
-| `coininfo ( "coin" )` | Address, balance (XRP: free above the reserve), pending, limits and data service for each coin (or one) |
-| `coinsend "coin" "address" amount ( tag )` | Send DOGE, LTC, DASH, BCH or XRP out of the wallet (tag: XRP destination tag) |
+| `coininfo ( "coin" )` | Address, balance (XRP, XLM: free above the reserve or minimum balance), pending, limits and data service for each coin (or one) |
+| `coinsend "coin" "address" amount ( tag_or_memo )` | Send DOGE, LTC, DASH, BCH, XRP or XLM out of the wallet (XRP destination tag; XLM memo, a number or up to 28 bytes of text) |
 | `dogeinfo`, `dogesend "address" amount` | The same for Dogecoin (0.22.1 names) |
-| `swapoffer "sell_vyrn\|buy_vyrn" vyrn amount ( "coin" )` | Make an offer (coin DOGE by default; `sell_doge`, `sell_ltc`, `sell_dash`, `sell_bch`, `sell_xrp` also work). Returns the offer code |
+| `swapoffer "sell_vyrn\|buy_vyrn" vyrn amount ( "coin" )` | Make an offer (coin DOGE by default; `sell_doge`, `sell_ltc`, `sell_dash`, `sell_bch`, `sell_xrp`, `sell_xlm` also work). Returns the offer code |
 | `swappreview "offer code"` | What accepting would mean, in plain words |
 | `swapaccept "offer code"` | Accept; returns the accept code |
 | `swapstart "accept code"` | Maker: start the swap (locks the maker's coins) |
@@ -212,7 +307,7 @@ and the secrets come from the wallet seed.
 | `swapcancel "id"` | Cancel before anything is locked |
 
 Config: `dogeapi`, `dogeapitoken`, `ltcapi`, `ltcapitoken`, `dashapi`,
-`dashapitoken`, `bchapi`, `xrpapi`. The test-only setting `swaptimescale` (regtest only) shortens
+`dashapitoken`, `bchapi`, `xrpapi`, `xlmapi`. The test-only setting `swaptimescale` (regtest only) shortens
 all deadlines.
 
 ## Tests
@@ -231,25 +326,44 @@ all deadlines.
   - XRP: ripple-binary-codec's EscrowCreate/EscrowCancel/EscrowFinish
     encodings, a real signed EscrowFinish (signature and hash), signing
     and tampering, conditions and fulfillments, addresses
+  - Stellar: signed envelopes from the Stellar Go SDK's tests, the escrow
+    transactions against the SDK's own XDR types, StrKey vectors, memos,
+    amounts
+  - the transaction parsers against truncated, corrupted and hostile input
+    (zero outputs, lengths near the integer limit): an error, never a crash
 - **`internal/swap`:**
   - codes, deadlines and amount limits for each coin
   - version-1 codes stay Dogecoin and 0.22.1-compatible
   - coin mix-ups between offer and accept are refused
+  - the XRP engine against a simulated ledger: escrow checks, finding the
+    claim behind 450 later transactions, the claim-fee rule, deadlines, and
+    backing off after a failed result
+  - the Stellar engine against a simulated network: lock, claim, secret,
+    refund (and no refund that could fail), the escrow checks (wrong
+    deadline, payer, hash, amount, signers or thresholds), that the secret
+    alone or the receiver alone cannot move the escrow, expired locks signed
+    again, adopting a lock after a crash, failed claims, sending with memos
 - **`contrib/e2e-swap.sh`:** two nodes and simulated networks:
   - `contrib/fakedoge -coin` for Dogecoin, Litecoin, Dash and Bitcoin Cash
     enforces scripts, fees, each coin's dust limit, double spends, the
     median-time rule for timelocks, and FORKID signatures;
   - `contrib/fakexrpl` for the XRP Ledger enforces signatures, sequences,
-    last-ledger expiry, fees, reserves, activation and escrow rules.
+    last-ledger expiry, fees, reserves, activation and escrow rules;
+  - `contrib/fakehorizon` for Stellar enforces signatures and signer
+    weights (ed25519, hashX, pre-authorized), thresholds, sequences, time
+    bounds, fees, minimum balances and the merge rules.
 
   The test covers:
-  - DOGE both ways, VYRN→LTC, DASH→VYRN, VYRN→XRP, XRP→VYRN and VYRN→BCH
+  - DOGE both ways, VYRN→LTC, DASH→VYRN, VYRN→XRP, XRP→VYRN, VYRN→BCH,
+    VYRN→XLM and XLM→VYRN
   - sending LTC to a bech32 address, DASH, BCH (with and without its
-    prefix), and XRP with a destination tag; XRP's activation rule
+    prefix), XRP with a destination tag and XLM with memos; the activation
+    rules
   - bad codes
   - a taker who disappears before locking
-  - a maker who disappears after the taker locked (the DOGE, LTC and XRP
-    locks all refund)
+  - a maker who disappears after the taker locked (the DOGE, LTC, XRP and
+    XLM locks all refund)
 
 **Try small amounts first on a coin's live network** between two wallets you
-control. For example: 1 VYRN for 0.05 LTC, 0.1 DASH, 0.01 BCH or 10 XRP.
+control. For example: 1 VYRN for 0.05 LTC, 0.1 DASH, 0.01 BCH, 10 XRP or
+20 XLM.

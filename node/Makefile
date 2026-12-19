@@ -1,4 +1,4 @@
-VERSION ?= 0.22.4
+VERSION ?= 0.22.5
 LDFLAGS := -s -w
 RELFLAGS := -X main.BuildKind=release -X github.com/vyrion-network/vyrion-node/internal/node.Version=$(VERSION)
 PLATFORMS := linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64

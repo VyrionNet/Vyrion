@@ -360,3 +360,19 @@ body.ex-on{overflow:hidden}
 
 /* swaps: Bitcoin Cash and XRP (0.22.4) */
 .swc.b{color:#3BD9A6;background:rgba(10,193,142,.13)}.swc.x{color:#E8ECF4;background:rgba(232,236,244,.1)}
+
+/* swaps: coin marks (0.22.5) */
+.swico{display:inline-grid;place-items:center;flex:none;width:22px;height:22px;border-radius:50%;font:800 12px/1 var(--sans,inherit);color:#0b0b12;vertical-align:middle;box-shadow:inset 0 -2px 0 rgba(0,0,0,.18),0 0 0 1px rgba(255,255,255,.06)}
+.swico.big{width:34px;height:34px;font-size:17px}
+img.swico{object-fit:cover;background:#0b0b12;padding:0}
+.swico.d{background:linear-gradient(145deg,#F2D46B,#C9A633)}
+.swico.l{background:linear-gradient(145deg,#D9E2F0,#93A6C4)}
+.swico.s{background:linear-gradient(145deg,#5BB2FF,#1C75D8);color:#fff}
+.swico.b{background:linear-gradient(145deg,#4FE3B4,#0AA97A)}
+.swico.x{background:linear-gradient(145deg,#F4F6FA,#B9C0CC)}
+.swico.g{background:linear-gradient(145deg,#7D8BB8,#2E3654);color:#fff}
+.swin{display:inline-flex;align-items:center;gap:5px;vertical-align:middle}.swin b{font:700 12px/1 var(--mono);letter-spacing:.06em}
+.swpick{gap:6px}.swpk{gap:7px;padding:6px 11px 6px 7px}.swpk span{font-size:13px;white-space:nowrap}
+.swi{gap:6px}.swi i{font-style:normal;color:var(--dim)}
+.swrow-h{gap:9px}.swtrade{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.swbig>div{display:flex;align-items:center;gap:8px;margin:2px 0}

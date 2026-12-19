@@ -1,0 +1,125 @@
+// Generates Stellar envelopes for the Vyrion escrow transactions with the
+// Stellar Go SDK's own XDR types, to cross-check Vyrion's encoder.
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+
+	"github.com/stellar/go/keypair"
+	"github.com/stellar/go/network"
+	"github.com/stellar/go/strkey"
+	"github.com/stellar/go/xdr"
+)
+
+func u32(v uint32) *xdr.Uint32 { x := xdr.Uint32(v); return &x }
+func mux(a string) *xdr.MuxedAccount { m := xdr.MustMuxedAddress(a); return &m }
+
+var memoText string
+
+func env(src string, fee uint32, seq int64, minT, maxT uint64, memoID *uint64, ops []xdr.Operation) xdr.TransactionEnvelope {
+	memo := xdr.Memo{Type: xdr.MemoTypeMemoNone}
+	if memoText != "" {
+		t := memoText
+		memo = xdr.Memo{Type: xdr.MemoTypeMemoText, Text: &t}
+	}
+	if memoID != nil {
+		id := xdr.Uint64(*memoID)
+		memo = xdr.Memo{Type: xdr.MemoTypeMemoId, Id: &id}
+	}
+	return xdr.TransactionEnvelope{Type: xdr.EnvelopeTypeEnvelopeTypeTx, V1: &xdr.TransactionV1Envelope{Tx: xdr.Transaction{
+		SourceAccount: *mux(src), Fee: xdr.Uint32(fee), SeqNum: xdr.SequenceNumber(seq),
+		Cond: xdr.Preconditions{Type: xdr.PreconditionTypePrecondTime, TimeBounds: &xdr.TimeBounds{MinTime: xdr.TimePoint(minT), MaxTime: xdr.TimePoint(maxT)}},
+		Memo: memo, Operations: ops}}}
+}
+
+func sign(e *xdr.TransactionEnvelope, kps ...*keypair.Full) [32]byte {
+	h, err := network.HashTransactionInEnvelope(*e, network.TestNetworkPassphrase)
+	if err != nil {
+		panic(err)
+	}
+	for _, k := range kps {
+		s, err := k.SignDecorated(h[:])
+		if err != nil {
+			panic(err)
+		}
+		e.V1.Signatures = append(e.V1.Signatures, s)
+	}
+	return h
+}
+
+func b64(e xdr.TransactionEnvelope) string {
+	s, err := xdr.MarshalBase64(e)
+	if err != nil {
+		panic(err)
+	}
+	return s
+}
+
+func main() {
+	funder := keypair.MustParseFull("SBPQUZ6G4FZNWFHKUWC5BEYWF6R52E3SEP7R3GWYSM2XTKGF5LNTWW4R")
+	recv := keypair.MustParseFull("SBMSVD4KKELKGZXHBUQTIROWUAPQASDX7KEJITARP4VMZ6KLUHOGPTYW")
+	esc := keypair.MustParseFull("SBZVMB74Z76QZ3ZOY7UTDFYKMEGKW5XFJEB6PFKBF4UYSSWHG4EDH7PY")
+	var secret [32]byte
+	for i := range secret {
+		secret[i] = byte(i + 1)
+	}
+	hash := sha256.Sum256(secret[:])
+	const deadline, escSeq = 1800000000, int64(123456789) << 32
+	out := map[string]string{}
+
+	// refund: E merges to the funder from the deadline on (no signatures)
+	refund := env(esc.Address(), 100000, escSeq+1, deadline, 0, nil, []xdr.Operation{
+		{Body: xdr.OperationBody{Type: xdr.OperationTypeAccountMerge, Destination: mux(funder.Address())}}})
+	rh := sign(&refund)
+	out["refund"], out["refund_hash"] = b64(refund), hex.EncodeToString(rh[:])
+	pre, _ := strkey.Encode(strkey.VersionByteHashTx, rh[:])
+	hx, _ := strkey.Encode(strkey.VersionByteHashX, hash[:])
+	out["refund_preauth"], out["hashx"] = pre, hx
+
+	// fund
+	rhu, hu := xdr.Uint256(rh), xdr.Uint256(hash)
+	var rk xdr.Uint256
+	copy(rk[:], recv.Address() /* replaced below */)
+	rid := xdr.MustAddress(recv.Address())
+	rk = *rid.Ed25519
+	e := mux(esc.Address())
+	fund := env(funder.Address(), 500, 9605939170639898, 0, 1799990000, nil, []xdr.Operation{
+		{Body: xdr.OperationBody{Type: xdr.OperationTypeCreateAccount, CreateAccountOp: &xdr.CreateAccountOp{Destination: xdr.MustAddress(esc.Address()), StartingBalance: 2_500_000_000 + 25_100_000}}},
+		{SourceAccount: e, Body: xdr.OperationBody{Type: xdr.OperationTypeBumpSequence, BumpSequenceOp: &xdr.BumpSequenceOp{BumpTo: xdr.SequenceNumber(escSeq)}}},
+		{SourceAccount: e, Body: xdr.OperationBody{Type: xdr.OperationTypeSetOptions, SetOptionsOp: &xdr.SetOptionsOp{Signer: &xdr.Signer{Key: xdr.SignerKey{Type: xdr.SignerKeyTypeSignerKeyTypePreAuthTx, PreAuthTx: &rhu}, Weight: 2}}}},
+		{SourceAccount: e, Body: xdr.OperationBody{Type: xdr.OperationTypeSetOptions, SetOptionsOp: &xdr.SetOptionsOp{Signer: &xdr.Signer{Key: xdr.SignerKey{Type: xdr.SignerKeyTypeSignerKeyTypeHashX, HashX: &hu}, Weight: 1}}}},
+		{SourceAccount: e, Body: xdr.OperationBody{Type: xdr.OperationTypeSetOptions, SetOptionsOp: &xdr.SetOptionsOp{MasterWeight: u32(0), LowThreshold: u32(2), MedThreshold: u32(2), HighThreshold: u32(2),
+			Signer: &xdr.Signer{Key: xdr.SignerKey{Type: xdr.SignerKeyTypeSignerKeyTypeEd25519, Ed25519: &rk}, Weight: 1}}}},
+	})
+	fh := sign(&fund, funder, esc)
+	out["fund"], out["fund_hash"] = b64(fund), hex.EncodeToString(fh[:])
+
+	// claim: payment to the receiver + merge to the funder, receiver + secret
+	claim := env(recv.Address(), 200, 40385577484299, 0, 1799990100, nil, []xdr.Operation{
+		{SourceAccount: e, Body: xdr.OperationBody{Type: xdr.OperationTypePayment, PaymentOp: &xdr.PaymentOp{Destination: *mux(recv.Address()), Asset: xdr.Asset{Type: xdr.AssetTypeAssetTypeNative}, Amount: 2_500_000_000}}},
+		{SourceAccount: e, Body: xdr.OperationBody{Type: xdr.OperationTypeAccountMerge, Destination: mux(funder.Address())}},
+	})
+	ch := sign(&claim, recv)
+	hint := xdr.SignatureHint{hash[28], hash[29], hash[30], hash[31]}
+	claim.V1.Signatures = append(claim.V1.Signatures, xdr.DecoratedSignature{Hint: hint, Signature: secret[:]})
+	out["claim"], out["claim_hash"] = b64(claim), hex.EncodeToString(ch[:])
+
+	// a payment with a memo id
+	id := uint64(1234567)
+	pay := env(funder.Address(), 100, 9605939170639899, 0, 1799990200, &id, []xdr.Operation{
+		{Body: xdr.OperationBody{Type: xdr.OperationTypePayment, PaymentOp: &xdr.PaymentOp{Destination: *mux(recv.Address()), Asset: xdr.Asset{Type: xdr.AssetTypeAssetTypeNative}, Amount: 123_4567890}}}})
+	ph := sign(&pay, funder)
+	out["pay_memo"], out["pay_memo_hash"] = b64(pay), hex.EncodeToString(ph[:])
+	memoText = "vyrion 12345"
+	pt := env(funder.Address(), 100, 9605939170639900, 0, 1799990300, nil, []xdr.Operation{
+		{Body: xdr.OperationBody{Type: xdr.OperationTypeCreateAccount, CreateAccountOp: &xdr.CreateAccountOp{Destination: xdr.MustAddress(recv.Address()), StartingBalance: 15_000_000}}}})
+	memoText = ""
+	pth := sign(&pt, funder)
+	out["create_memo_text"], out["create_memo_text_hash"] = b64(pt), hex.EncodeToString(pth[:])
+	out["escrow_address"], out["funder_address"], out["receiver_address"] = esc.Address(), funder.Address(), recv.Address()
+	j, _ := json.MarshalIndent(out, "", "  ")
+	os.Stdout.Write(append(j, '\n'))
+}

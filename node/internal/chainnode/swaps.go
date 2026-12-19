@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -253,6 +252,30 @@ func XRPLFor(network, api string) (*altcoin.XRPL, *altcoin.Net, error) {
 	return &altcoin.XRPL{Servers: servers}, n, nil
 }
 
+// HorizonFor picks the Stellar Horizon servers from the setting xlmapi: ""
+// (the public servers, mainnet only) or a comma-separated list of URLs.
+func HorizonFor(network, api string) (*altcoin.Horizon, *altcoin.Net, error) {
+	n := altcoin.XLM.Net(network)
+	var servers []string
+	for _, u := range strings.Split(api, ",") {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			continue
+		}
+		if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+			return nil, n, errors.New("xlmapi: comma-separated Horizon server URLs (https://...)")
+		}
+		servers = append(servers, strings.TrimRight(u, "/"))
+	}
+	if len(servers) == 0 {
+		if network != "main" {
+			return nil, n, nil
+		}
+		servers = altcoin.XLM.Horizon
+	}
+	return &altcoin.Horizon{Servers: servers}, n, nil
+}
+
 // ---- views and RPCs -----------------------------------------------------------
 
 var swapStages = []string{"Agree", "Maker locks", "Taker locks", "Claims", "Done"}
@@ -328,7 +351,7 @@ func (s *Service) swapReady(W func() *wallet.Wallet) error {
 		return errors.New("swaps run in the main wallet: switch to it")
 	}
 	if len(s.Swaps.Alts()) == 0 {
-		return errors.New("no coin data service is set for this network (settings dogeapi, ltcapi, dashapi)")
+		return errors.New("no coin data service is set for this network (settings dogeapi, ltcapi, dashapi, bchapi, xrpapi, xlmapi)")
 	}
 	if !s.P.LockActiveAt(s.Chain.Height() + 1) {
 		return fmt.Errorf("swaps start with hash locks at block %d", s.P.LockHeight)
@@ -362,20 +385,13 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		return out
 	}
 	send := func(a *swap.Alt, p []json.RawMessage, i int) (any, error) {
-		var tag *uint32
-		if len(p) > i+2 { // XRP destination tag
-			ts, err := str(p, i+2, "destination tag")
+		memo := ""
+		if len(p) > i+2 { // XRP destination tag or Stellar memo
+			ts, err := str(p, i+2, "destination tag or memo")
 			if err != nil {
 				return nil, err
 			}
-			if ts = strings.TrimSpace(ts); ts != "" {
-				v, err := strconv.ParseUint(ts, 10, 32)
-				if err != nil {
-					return nil, rpc.ParamError{Msg: "destination tag: a whole number"}
-				}
-				t := uint32(v)
-				tag = &t
-			}
+			memo = strings.TrimSpace(ts)
 		}
 		to, err := str(p, i, a.Chain.Name+" address")
 		if err != nil {
@@ -389,7 +405,7 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		if err != nil {
 			return nil, rpc.ParamError{Msg: "amount: " + err.Error()}
 		}
-		id, fee, err := s.Swaps.SendCoinTag(a, strings.TrimSpace(to), k, tag)
+		id, fee, err := s.Swaps.SendCoinMemo(a, strings.TrimSpace(to), k, memo)
 		if err != nil {
 			return nil, err
 		}
@@ -402,7 +418,7 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		}
 		return s.Swaps.Alt(t)
 	}
-	add("coininfo", "coininfo ( \"coin\" )\nThis wallet's coins for atomic swaps (DOGE, LTC, DASH, BCH, XRP): address, confirmed and pending balance (XRP: what is free above the account reserve), swap limits. Each coin's key comes from the wallet seed, so the wallet backup covers them. Without a coin: all of them.", func(p []json.RawMessage) (any, error) {
+	add("coininfo", "coininfo ( \"coin\" )\nThis wallet's coins for atomic swaps (DOGE, LTC, DASH, BCH, XRP, XLM): address, confirmed and pending balance (XRP and XLM: what is free above the account reserve or minimum balance), swap limits. Each coin's key comes from the wallet seed, so the wallet backup covers them. Without a coin: all of them.", func(p []json.RawMessage) (any, error) {
 		if err := s.swapReady(W); err != nil {
 			return nil, err
 		}
@@ -419,7 +435,7 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		}
 		return out, nil
 	})
-	add("coinsend", "coinsend \"coin\" \"address\" amount ( destination_tag )\nSend DOGE, LTC, DASH, BCH or XRP from this wallet's balance of that coin (the network fee is added). Litecoin can pay ltc1 addresses, Bitcoin Cash CashAddr or legacy addresses. For XRP, give the destination tag an exchange asks for.", func(p []json.RawMessage) (any, error) {
+	add("coinsend", "coinsend \"coin\" \"address\" amount ( destination_tag_or_memo )\nSend DOGE, LTC, DASH, BCH, XRP or XLM from this wallet's balance of that coin (the network fee is added). Litecoin can pay ltc1 addresses, Bitcoin Cash CashAddr or legacy addresses. For XRP, give the destination tag an exchange asks for; for XLM, the memo (a number, or a text of up to 28 bytes).", func(p []json.RawMessage) (any, error) {
 		if err := s.swapReady(W); err != nil {
 			return nil, err
 		}
@@ -449,7 +465,7 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		}
 		return send(a, p, 0)
 	})
-	add("swapoffer", "swapoffer \"sell_vyrn|buy_vyrn\" vyrn_amount coin_amount ( \"coin\" )\nMake an atomic swap offer against DOGE (default), LTC, DASH, BCH or XRP: sell_vyrn gives VYRN for the coin, buy_vyrn gives the coin for VYRN (sell_doge, sell_ltc, sell_dash, sell_bch and sell_xrp also work). Returns an offer code to send to the other person (valid 1 hour).", func(p []json.RawMessage) (any, error) {
+	add("swapoffer", "swapoffer \"sell_vyrn|buy_vyrn\" vyrn_amount coin_amount ( \"coin\" )\nMake an atomic swap offer against DOGE (default), LTC, DASH, BCH, XRP or XLM: sell_vyrn gives VYRN for the coin, buy_vyrn gives the coin for VYRN (sell_doge, sell_ltc, sell_dash, sell_bch, sell_xrp and sell_xlm also work). Returns an offer code to send to the other person (valid 1 hour).", func(p []json.RawMessage) (any, error) {
 		if err := s.swapReady(W); err != nil {
 			return nil, err
 		}

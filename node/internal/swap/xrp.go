@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vyrion-network/vyrion-node/internal/altcoin"
 )
@@ -36,9 +37,12 @@ type xrpSpend struct {
 	Secret string `json:"secret,omitempty"`
 }
 
-const xrpLedgerWindow = 20 // ledgers (~80 s) a signed transaction stays valid
+const (
+	xrpLedgerWindow = 20  // ledgers (~80 s) a signed transaction stays valid
+	xrpMaxPages     = 500 // account history pages (200 each) to search for a claim
+)
 
-func (e *Engine) isXRP(s *Swap) bool { return e.alt(s).Chain.Ledger }
+func (e *Engine) isXRP(s *Swap) bool { return e.alt(s).Chain.Ledger && !e.alt(s).Chain.Stellar }
 
 func (e *Engine) xrpl(s *Swap) (*altcoin.XRPL, error) {
 	a := e.alt(s)
@@ -94,29 +98,39 @@ func (e *Engine) xrpFind(s *Swap) (altcoin.UTXO, bool, error) {
 		if !st.Found || !st.Validated || st.Type != "EscrowCreate" || st.Sequence == 0 {
 			continue
 		}
-		return altcoin.UTXO{TxID: funder + ":" + strconv.FormatUint(uint64(st.Sequence), 10), Vout: 0,
+		return altcoin.UTXO{TxID: funder + ":" + strconv.FormatUint(uint64(st.Sequence), 10) + ":" + strconv.FormatUint(uint64(st.Ledger), 10), Vout: 0,
 			Value: es.Amount * altcoin.UnitsPerDrop, Confirmations: 1}, true, nil
 	}
 	return altcoin.UTXO{}, false, nil
 }
 
-// xrpEscrowRef reads "owner:seq[:0]".
+// xrpEscrowRef reads "owner:seq[:ledger][:0]" (the ledger the escrow was
+// created in, where its claim or cancel is searched from).
 func xrpEscrowRef(ref string) (string, uint32, error) {
+	o, seq, _, err := xrpEscrowRefLedger(ref)
+	return o, seq, err
+}
+
+func xrpEscrowRefLedger(ref string) (string, uint32, uint32, error) {
 	parts := strings.Split(ref, ":")
 	if len(parts) < 2 {
-		return "", 0, errors.New("escrow unknown")
+		return "", 0, 0, errors.New("escrow unknown")
 	}
 	n, err := strconv.ParseUint(parts[1], 10, 32)
 	if err != nil {
-		return "", 0, errors.New("bad escrow reference")
+		return "", 0, 0, errors.New("bad escrow reference")
 	}
-	return parts[0], uint32(n), nil
+	var lg uint64
+	if len(parts) >= 4 { // owner:seq:ledger:vout
+		lg, _ = strconv.ParseUint(parts[2], 10, 32)
+	}
+	return parts[0], uint32(n), uint32(lg), nil
 }
 
 // xrpStale: has our stored transaction expired or failed without effect,
 // so that it must be signed again? A transaction that did apply is never
 // stale.
-func (e *Engine) xrpStale(x *altcoin.XRPL, raw, id string) (bool, error) {
+func (e *Engine) xrpStale(s *Swap, x *altcoin.XRPL, raw, id string) (bool, error) {
 	if raw == "" {
 		return true, nil
 	}
@@ -125,7 +139,15 @@ func (e *Engine) xrpStale(x *altcoin.XRPL, raw, id string) (bool, error) {
 		return false, err
 	}
 	if st.Found && st.Validated {
-		return st.Result != "tesSUCCESS", nil // a tec result used the sequence but changed nothing else
+		if st.Result != "tesSUCCESS" { // a tec result used the sequence and fee but changed nothing else
+			if s.XFail != st.Result || s.XFailAt == 0 {
+				s.XFail, s.XFailAt = st.Result, e.Now().Unix()
+				e.event(s, "The XRP Ledger did not apply the transaction (%s); trying again later.", st.Result)
+			}
+			return true, nil
+		}
+		s.XFail, s.XFailAt = "", 0
+		return false, nil
 	}
 	b, err := hex.DecodeString(raw)
 	if err != nil {
@@ -150,18 +172,38 @@ func (e *Engine) xrpStale(x *altcoin.XRPL, raw, id string) (bool, error) {
 	return !(st.Found && st.Validated && st.Result == "tesSUCCESS"), nil
 }
 
+// xrpSubmit sends a signed blob. Only results that mean "applied or on its
+// way" count as sent: tesSUCCESS, terQUEUED, and the "already known" ones
+// (tefALREADY; tefPAST_SEQ when the same sequence was already used, which
+// xrpStale then sorts out from the ledger). A tec result means the ledger
+// will record it as failed: that is an error here, and the stored
+// transaction is not trusted to have worked.
 func xrpSubmit(x *altcoin.XRPL, raw string) error {
 	b, _ := hex.DecodeString(raw)
 	res, err := x.Submit(b)
 	if err != nil {
 		return err
 	}
-	switch {
-	case res == "tesSUCCESS", res == "terQUEUED", res == "tefALREADY", res == "tefPAST_SEQ", res == "terPRE_SEQ",
-		strings.HasPrefix(res, "tec"): // tec: applied (and charged); the result shows in the ledger
+	switch res {
+	case "tesSUCCESS", "terQUEUED", "tefALREADY", "tefPAST_SEQ":
 		return nil
+	case "terPRE_SEQ":
+		return errors.New("the XRP Ledger is still applying an earlier transaction of this account; retrying")
 	}
 	return fmt.Errorf("the XRP Ledger refused the transaction (%s)", res)
+}
+
+// xrpWaiting: after a failed (tec) result, wait before signing again, so a
+// lasting problem (not enough XRP, say) does not spend fees over and over.
+func (e *Engine) xrpWaiting(s *Swap) error {
+	if s.XFail == "" {
+		return nil
+	}
+	wait := 3 * e.T.RefundGrace // 30 min (shorter only in regtest time-scaled tests)
+	if left := s.XFailAt + int64(wait/time.Second) - e.Now().Unix(); left > 0 {
+		return fmt.Errorf("the XRP Ledger did not apply the last transaction (%s); trying again in %d min", s.XFail, (left+59)/60)
+	}
+	return nil
 }
 
 // xrpSpendable: the account's XRP above its reserve (drops), and the state.
@@ -186,7 +228,7 @@ func (e *Engine) xrpFund(s *Swap) error {
 	if err != nil {
 		return err
 	}
-	stale, err := e.xrpStale(x, s.FundRaw, s.FundTx)
+	stale, err := e.xrpStale(s, x, s.FundRaw, s.FundTx)
 	if err != nil {
 		return err
 	}
@@ -194,6 +236,13 @@ func (e *Engine) xrpFund(s *Swap) error {
 		return xrpSubmit(x, s.FundRaw)
 	}
 	// Already locked (e.g. after a crash)? Then adopt it.
+	defer func() {
+		if s.FundTx != "" && s.XLedger == 0 && s.FundTx != "adopted" {
+			if st, err := x.Tx(s.FundTx); err == nil && st.Validated && st.Result == "tesSUCCESS" {
+				s.XLedger = st.Ledger
+			}
+		}
+	}()
 	if u, ok, err := e.xrpFind(s); err != nil {
 		return err
 	} else if ok {
@@ -204,6 +253,9 @@ func (e *Engine) xrpFund(s *Swap) error {
 			s.FundTx = "adopted"
 		}
 		return nil
+	}
+	if err := e.xrpWaiting(s); err != nil {
+		return err
 	}
 	k, me, err := e.myXRP(s)
 	if err != nil {
@@ -244,12 +296,15 @@ func (e *Engine) xrpSpendTx(s *Swap, claim bool, secret [32]byte) error {
 	if err != nil {
 		return err
 	}
-	stale, err := e.xrpStale(x, s.SpendRaw, s.SpendTx)
+	stale, err := e.xrpStale(s, x, s.SpendRaw, s.SpendTx)
 	if err != nil {
 		return err
 	}
 	if !stale && s.XSpend != nil && s.XSpend.Claim == claim {
 		return xrpSubmit(x, s.SpendRaw)
+	}
+	if err := e.xrpWaiting(s); err != nil {
+		return err
 	}
 	owner, seq, err := xrpEscrowRef(s.OtherFund)
 	if err != nil {
@@ -263,25 +318,39 @@ func (e *Engine) xrpSpendTx(s *Swap, claim bool, secret [32]byte) error {
 	if err != nil {
 		return err
 	}
-	ls, err := x.State()
-	if err != nil {
-		return err
-	}
-	acc, err := x.Account(me)
+	free, acc, ls, err := xrpSpendable(x, me)
 	if err != nil {
 		return err
 	}
 	if !acc.Exists {
 		return errors.New("your XRP address is not activated")
 	}
+	// The ledger lets an escrow be finished only before CancelAfter and
+	// cancelled only after it (by ledger close time): never send what
+	// cannot apply.
+	_, _, cancelAfter := e.xrpParties(s)
+	closeRT := rippleTime(ls.CloseTime)
+	if claim && closeRT >= cancelAfter {
+		return errors.New("the XRP escrow's deadline has passed: it can no longer be claimed, only refunded to its owner")
+	}
+	if !claim && closeRT <= cancelAfter {
+		return fmt.Errorf("the XRP escrow can be refunded after %s (ledger time)", when(int64(cancelAfter)+altcoin.RippleEpoch))
+	}
+	fee := ls.Fee
+	if claim {
+		fee = altcoin.EscrowFinishFee(ls.Fee)
+	}
+	if free < fee {
+		return fmt.Errorf("your XRP address needs %s XRP above the account reserve to pay the network fee; add a little XRP to it", altcoin.Format(fee*altcoin.UnitsPerDrop))
+	}
 	o := ow.Hash
 	tx := &altcoin.XRPTx{Sequence: acc.Sequence, LastLedger: ls.Index + xrpLedgerWindow, Owner: &o, OfferSequence: &seq}
 	what := "Claiming"
 	if claim {
-		tx.Type, tx.Fee = altcoin.XRPEscrowFinish, altcoin.EscrowFinishFee(ls.Fee)
+		tx.Type, tx.Fee = altcoin.XRPEscrowFinish, fee
 		tx.Condition, tx.Fulfillment = altcoin.PreimageCondition(s.hash()), altcoin.PreimageFulfillment(secret)
 	} else {
-		tx.Type, tx.Fee, what = altcoin.XRPEscrowCancel, ls.Fee, "Refunding"
+		tx.Type, tx.Fee, what = altcoin.XRPEscrowCancel, fee, "Refunding"
 	}
 	tx.Sign(k)
 	s.SpendRaw, s.SpendTx = hex.EncodeToString(tx.Blob()), tx.ID()
@@ -313,53 +382,66 @@ func (e *Engine) xrpRespend(s *Swap) error {
 }
 
 // xrpSecret looks for the escrow's EscrowFinish (with the secret) or
-// EscrowCancel in the funder's history.
+// EscrowCancel. It reads the owner's history forward from the ledger the
+// escrow was created in, page by page, so a busy account (many later
+// transactions) cannot hide the claim.
 func (e *Engine) xrpSecret(s *Swap) (secret [32]byte, spendTx string, found bool, err error) {
 	x, err := e.xrpl(s)
 	if err != nil {
 		return secret, "", false, err
 	}
 	var owner string
-	var seq uint32
-	if s.OtherFund != "" {
-		owner, seq, err = xrpEscrowRef(s.OtherFund)
-	} else if s.FundTx != "" && s.FundTx != "adopted" {
+	var seq, from uint32
+	switch {
+	case s.OtherFund != "":
+		owner, seq, from, err = xrpEscrowRefLedger(s.OtherFund)
+	case s.FundTx != "" && s.FundTx != "adopted":
 		var st altcoin.XRPTxStatus
 		st, err = x.Tx(s.FundTx)
 		if err == nil && (!st.Found || !st.Validated || st.Result != "tesSUCCESS") {
 			return secret, "", false, nil // our escrow does not exist (yet)
 		}
 		owner, _, _ = e.xrpParties(s)
-		seq = st.Sequence
-	} else {
+		seq, from = st.Sequence, st.Ledger
+	default:
 		u, ok, err2 := e.xrpFind(s)
 		if err2 != nil || !ok {
 			return secret, "", false, err2
 		}
-		owner, seq, err = xrpEscrowRef(u.TxID)
+		owner, seq, from, err = xrpEscrowRefLedger(u.TxID)
 	}
 	if err != nil {
 		return secret, "", false, err
 	}
-	txs, ids, err := x.AccountTxs(owner, 200)
-	if err != nil {
-		return secret, "", false, err
+	if from == 0 {
+		from = s.XLedger
 	}
-	for i, t := range txs {
-		if !t.Validated || t.Result != "tesSUCCESS" || t.Owner != owner || t.OfferSeq != seq {
-			continue
+	var marker any
+	for page := 0; page < xrpMaxPages; page++ {
+		p, err := x.AccountTxsFrom(owner, from, marker)
+		if err != nil {
+			return secret, "", false, err
 		}
-		switch t.Type {
-		case "EscrowFinish":
-			f, _ := hex.DecodeString(t.Fulfill)
-			if sec, ok := altcoin.SecretFromFulfillment(f, s.hash()); ok {
-				return sec, ids[i], true, nil
+		for i, t := range p.Txs {
+			if !t.Validated || t.Result != "tesSUCCESS" || t.Owner != owner || t.OfferSeq != seq {
+				continue
 			}
-		case "EscrowCancel":
-			return secret, ids[i], false, nil
+			switch t.Type {
+			case "EscrowFinish":
+				f, _ := hex.DecodeString(t.Fulfill)
+				if sec, ok := altcoin.SecretFromFulfillment(f, s.hash()); ok {
+					return sec, p.IDs[i], true, nil
+				}
+			case "EscrowCancel":
+				return secret, p.IDs[i], false, nil
+			}
 		}
+		if p.Marker == nil {
+			return secret, "", false, nil
+		}
+		marker = p.Marker
 	}
-	return secret, "", false, nil
+	return secret, "", false, errors.New("the XRP account history is too long to search")
 }
 
 // xrpConfs follows one of our transactions: 1 when applied in a validated
@@ -387,7 +469,7 @@ func (e *Engine) xrpConfs(s *Swap, id string) (int, error) {
 	if id == s.FundTx {
 		raw = s.FundRaw
 	}
-	if stale, err := e.xrpStale(x, raw, id); err != nil {
+	if stale, err := e.xrpStale(s, x, raw, id); err != nil {
 		return 0, err
 	} else if stale {
 		return 0, notFound
@@ -509,7 +591,8 @@ func (e *Engine) xrpNeed(a *Alt, amount int64) error {
 	return nil
 }
 
-// xrpCanReceive: an escrow can only be made to an account that exists.
+// xrpCanReceive: an escrow can only be made to an account that exists, and
+// the receiver pays the claim's fee, so it needs that much above the reserve.
 func (e *Engine) xrpCanReceive(a *Alt) error {
 	if a.XRPL == nil {
 		return errors.New("XRP is not set up in this wallet")
@@ -518,17 +601,24 @@ func (e *Engine) xrpCanReceive(a *Alt) error {
 	if err != nil {
 		return err
 	}
-	acc, err := a.XRPL.Account(a.Net.PKHAddress(k.PKH()))
+	free, acc, ls, err := xrpSpendable(a.XRPL, a.Net.PKHAddress(k.PKH()))
 	if err != nil {
 		return fmt.Errorf("could not check your XRP address: %v", err)
 	}
 	if !acc.Exists {
-		ls, _ := a.XRPL.State()
 		r := ls.ReserveBase
 		if r == 0 {
 			r = 1_000_000
 		}
-		return fmt.Errorf("your XRP address must be activated before it can receive XRP in a swap: send it at least %s XRP first (the XRP Ledger's account reserve)", altcoin.Format(r*altcoin.UnitsPerDrop))
+		return fmt.Errorf("your XRP address must be activated before it can receive XRP in a swap: send it at least %s XRP first (the XRP Ledger's account reserve), plus a little for the claim fee", altcoin.Format(r*altcoin.UnitsPerDrop))
+	}
+	// room for the claim fee even if the network fee rises a lot
+	need := 3 * altcoin.EscrowFinishFee(ls.Fee)
+	if need < 10_000 {
+		need = 10_000 // 0.01 XRP
+	}
+	if free < need {
+		return fmt.Errorf("your XRP address needs at least %s XRP above the account reserve to pay the fee for claiming; add a little XRP to it", altcoin.Format(need*altcoin.UnitsPerDrop))
 	}
 	return nil
 }

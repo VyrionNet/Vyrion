@@ -16,9 +16,12 @@
 #   7. A sells VYRN for XRP (B funds an escrow); 8. A sells XRP for VYRN (A
 #      funds it); 9. A sells VYRN for BCH; XRP sends with a destination tag
 #      and the activation rule. Scenario 4 also refunds an XRP escrow.
+#  10. A sells VYRN for XLM (B funds a Stellar escrow account); 11. A sells
+#      XLM for VYRN (A funds it); XLM sends with memos; scenario 4 also
+#      refunds a Stellar escrow account (its pre-authorized refund).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-go build -o bin/ ./cmd/vyriond ./cmd/vyrion-cli ./contrib/fakedoge
+go build -o bin/ ./cmd/vyriond ./cmd/vyrion-cli ./contrib/fakedoge ./contrib/fakexrpl ./contrib/fakehorizon
 B=bin
 DIR="${E2E_DIR:-$(mktemp -d)}"
 mkdir -p "$DIR"/{a,b}
@@ -27,8 +30,9 @@ LTC=127.0.0.1:47101
 DASH=127.0.0.1:47102
 BCH=127.0.0.1:47103
 XRPL=127.0.0.1:47110
+HZ=127.0.0.1:47120
 SCALE=150
-conf() { printf 'dogeapi=http://%s\nltcapi=http://%s\ndashapi=http://%s\nbchapi=http://%s\nxrpapi=http://%s/\nswaptimescale=%s\n' "$DOGE" "$LTC" "$DASH" "$BCH" "$XRPL" "$1" > "$DIR/$2/vyrion.conf"; }
+conf() { printf 'dogeapi=http://%s\nltcapi=http://%s\ndashapi=http://%s\nbchapi=http://%s\nxrpapi=http://%s/\nxlmapi=http://%s\nswaptimescale=%s\n' "$DOGE" "$LTC" "$DASH" "$BCH" "$XRPL" "$HZ" "$1" > "$DIR/$2/vyrion.conf"; }
 conf $SCALE a; conf $SCALE b
 COMMON=(-network regtest -modelbackend mock -printtoconsole=false -seeds=0 -updatecheck=0)
 start_a() { $B/vyriond -datadir "$DIR/a" "${COMMON[@]}" -listen 127.0.0.1:47001 -externalurl http://127.0.0.1:47001 -rpcport 47002 -stratumport 47003 -addnode 127.0.0.1:47011 & }
@@ -38,12 +42,13 @@ j() { python3 -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1
 fail() { echo "FAIL: $*"; for d in a b; do echo "--- $d swaps"; cli $d swaplist 2>/dev/null | j '[(x["id"][:8],x["role"],x["state"],x["last_error"]) for x in d]' || true; done; exit 1; }
 wait_up() { for _ in $(seq 1 80); do cli "$1" getblockcount >/dev/null 2>&1 && return 0; sleep 0.25; done; fail "$1 not up"; }
 stop() { cli "$1" stop >/dev/null 2>&1 || true; for _ in $(seq 1 40); do cli "$1" getblockcount >/dev/null 2>&1 || return 0; sleep 0.25; done; }
-cleanup() { kill $MINER 2>/dev/null || true; stop a; stop b; kill $FD $FL $FS $FB $FX 2>/dev/null || true; }
+cleanup() { kill $MINER 2>/dev/null || true; stop a; stop b; kill $FD $FL $FS $FB $FX $FH 2>/dev/null || true; }
 $B/fakedoge -listen $DOGE -every 1s > "$DIR/fakedoge.log" 2>&1 & FD=$!
 $B/fakedoge -coin LTC -listen $LTC -every 1s > "$DIR/fakeltc.log" 2>&1 & FL=$!
 $B/fakedoge -coin DASH -listen $DASH -every 1s > "$DIR/fakedash.log" 2>&1 & FS=$!
 $B/fakedoge -coin BCH -listen $BCH -every 1s > "$DIR/fakebch.log" 2>&1 & FB=$!
 $B/fakexrpl -listen $XRPL -every 1s > "$DIR/fakexrpl.log" 2>&1 & FX=$!
+$B/fakehorizon -listen $HZ -every 1s > "$DIR/fakehorizon.log" 2>&1 & FH=$!
 MINER=""
 trap cleanup EXIT
 start_a; start_b; wait_up a; wait_up b
@@ -74,11 +79,18 @@ cli a coininfo XRP | j 'd.get("error","")' | grep -q "not activated" || fail "un
 OUT=$(cli a swapoffer sell_vyrn 6 20 XRP 2>&1 || true); echo "$OUT" | grep -q "must be activated" || fail "XRP offer before activation: $OUT"
 for a in $BA $BB; do curl -s -X POST "http://$BCH/faucet?addr=$a&amount=5" >/dev/null; done
 for a in $XA $XB; do curl -s "http://$XRPL/faucet?addr=$a&amount=100" >/dev/null; done
+GA=$(cli a coininfo XLM | j 'd["address"]'); GB=$(cli b coininfo XLM | j 'd["address"]')
+echo "A xlm $GA, B xlm $GB"
+case "$GA" in G*) [ ${#GA} -eq 56 ] || fail "XLM address $GA";; *) fail "XLM address $GA";; esac
+cli a coininfo XLM | j 'd.get("error","")' | grep -q "not activated" || fail "unfunded XLM account should say not activated"
+OUT=$(cli a swapoffer sell_vyrn 6 30 XLM 2>&1 || true); echo "$OUT" | grep -q "must be activated" || fail "XLM offer before activation: $OUT"
+for a in $GA $GB; do curl -s "http://$HZ/friendbot?addr=$a" >/dev/null; done
 sleep 4
 dbal() { curl -s "http://$DOGE/balance/$1" | j 'float(d["confirmed"])'; }
 lbal() { curl -s "http://$LTC/balance/$1" | j 'float(d["confirmed"])'; }
 bbal() { curl -s "http://$BCH/balance/$1" | j 'float(d["confirmed"])'; }
 xbal() { curl -s "http://$XRPL/balance/$1" | j 'float(d["confirmed"])'; }
+gbal() { curl -s "http://$HZ/accounts/$1" | j '[float(b["balance"]) for b in d["balances"] if b["asset_type"]=="native"][0]'; }
 sbal() { curl -s "http://$DASH/balance/$1" | j 'float(d["confirmed"])'; }
 cli a coininfo | j '[(x["coin"], x["balance"], x["service"]) for x in d]'
 echo "DOGE: A $(dbal $DA) B $(dbal $DB)   VYRN: A $(cli a getbalance) B $(cli b getbalance)"
@@ -191,6 +203,46 @@ sleep 3
 BA1=$(bbal $BA); echo "A BCH $BA0 -> $BA1"
 python3 -c "import sys; d=float('$BA1')-float('$BA0'); sys.exit(0 if 0.4999 < d < 0.5 else 1)" || fail "A did not get ~0.5 BCH"
 
+echo "== 10. A sells 6 VYRN for 30 XLM (B funds a Stellar escrow account) =="
+VB0=$(cli b getbalance); GA0=$(gbal $GA); GB0=$(gbal $GB)
+OUT=$(cli a swapoffer sell_vyrn 6 30.00000001 XLM 2>&1 || true); echo "$OUT" | grep -q "7 decimals" || fail "XLM with 8 decimals: $OUT"
+O=$(cli a swapoffer sell_vyrn 6 30 XLM); ID=$(echo "$O" | j 'd["id"]')
+P=$(cli b swappreview "$(echo "$O" | j 'd["offer_code"]')"); echo "B sees: gives $(echo "$P" | j 'd["you_give"]'), waits $(echo "$P" | j 'd["coin_confirmations"]') Stellar ledger(s)"
+ACC=$(cli b swapaccept "$(echo "$O" | j 'd["offer_code"]')" | j 'd["accept_code"]')
+cli a swapstart "$ACC" >/dev/null
+wait_state a "$ID" "done|completed" 360
+wait_state b "$ID" "done|completed" 120
+sleep 2
+GA1=$(gbal $GA); GB1=$(gbal $GB); VB1=$(cli b getbalance); echo "A XLM $GA0 -> $GA1, B XLM $GB0 -> $GB1, B VYRN $VB0 -> $VB1"
+python3 -c "import sys; d=float('$GA1')-float('$GA0'); sys.exit(0 if 29.999 < d < 30 else 1)" || fail "A did not get ~30 XLM"
+python3 -c "import sys; d=float('$GB0')-float('$GB1'); sys.exit(0 if 30 < d < 30.001 else 1)" || fail "B paid more than 30 XLM + fees (escrow reserve not returned?)"
+python3 -c "import sys; sys.exit(0 if 5.99 < float('$VB1')-float('$VB0') <= 6 else 1)" || fail "B did not get ~6 VYRN"
+cli a swapget "$ID" | j 'd.get("contract","")' | grep -q "escrow account G" || fail "XLM contract label"
+
+echo "== 11. A sells 25 XLM for 5 VYRN (A funds the escrow account) =="
+GB0=$(gbal $GB)
+O=$(cli a swapoffer sell_xlm 5 25); ID=$(echo "$O" | j 'd["id"]')
+ACC=$(cli b swapaccept "$(echo "$O" | j 'd["offer_code"]')" | j 'd["accept_code"]')
+cli a swapstart "$ACC" >/dev/null
+wait_state a "$ID" "done|completed" 360
+wait_state b "$ID" "done|completed" 240
+sleep 2
+GB1=$(gbal $GB); echo "B XLM $GB0 -> $GB1"
+python3 -c "import sys; d=float('$GB1')-float('$GB0'); sys.exit(0 if 24.999 < d < 25 else 1)" || fail "B did not get ~25 XLM"
+
+echo "== sending XLM =="
+NEWG=GCCOBXW2XQNUSL467IEILE6MMCNRR66SSVL4YQADUNYYNUVREF3FIV2Z  # valid, never funded here
+OUT=$(cli a coinsend XLM "$NEWG" 0.5 2>&1 || true); echo "$OUT" | grep -q "not activated" || fail "XLM to an unfunded account: $OUT"
+OUT=$(cli a coinsend XLM "$NEWG" 2 2>&1) || fail "XLM create-account send: $OUT"
+OUT=$(cli a coinsend XLM "$GB" 1.5 123456789012 2>&1) || fail "XLM send with a memo id: $OUT"
+OUT=$(cli a coinsend XLM "$GB" 1.5 "order 42" 2>&1) || fail "XLM send with a text memo: $OUT"
+echo "XLM send with memo: $(echo "$OUT" | j 'd["txid"][:16]') fee $(echo "$OUT" | j 'd["fee"]')"
+OUT=$(cli a coinsend XLM "$GB" 1 "this memo text is far too long for stellar" 2>&1 || true); echo "$OUT" | grep -q "28 bytes" || fail "long memo: $OUT"
+OUT=$(cli a coinsend XLM "$XB" 1 2>&1 || true); echo "$OUT" | grep -q "not a Stellar address" || fail "XLM to an XRP address: $OUT"
+OUT=$(cli a coinsend XLM "$GB" 100000 2>&1 || true); echo "$OUT" | grep -q "at most" || fail "XLM overspend: $OUT"
+sleep 2
+python3 -c "import sys; sys.exit(0 if 1.99 < float('$(gbal $NEWG)') <= 2 else 1)" || fail "new XLM account not created"
+
 echo "== sending XRP and BCH =="
 NEW=rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH  # a valid address that has never been funded
 OUT=$(cli a coinsend XRP "$NEW" 0.5 2>&1 || true); echo "$OUT" | grep -q "not activated" || fail "XRP to an unfunded account: $OUT"
@@ -233,20 +285,27 @@ cli a swapstart "$ACC" >/dev/null
 O=$(cli a swapoffer sell_vyrn 2 12 XRP); ID4X=$(echo "$O" | j 'd["id"]')
 ACC=$(cli b swapaccept "$(echo "$O" | j 'd["offer_code"]')" | j 'd["accept_code"]')
 cli a swapstart "$ACC" >/dev/null
+O=$(cli a swapoffer sell_vyrn 2 40 XLM); ID4G=$(echo "$O" | j 'd["id"]')
+ACC=$(cli b swapaccept "$(echo "$O" | j 'd["offer_code"]')" | j 'd["accept_code"]')
+cli a swapstart "$ACC" >/dev/null
 wait_state b "$ID4" "wait_secret" 90
 wait_state b "$ID4L" "wait_secret" 90
 wait_state b "$ID4X" "wait_secret" 90
+wait_state b "$ID4G" "wait_secret" 90
 kill $MINER; stop a
 # keep B's chain moving without A: B mines
 BM=$(cli b getnewaddress)
 ( while true; do cli b generatetoaddress 1 "$BM" >/dev/null 2>&1 || true; sleep 1; done ) & MINER=$!
-DB0=$(dbal $DB); LB0=$(lbal $LB); XB0=$(xbal $XB)
+DB0=$(dbal $DB); LB0=$(lbal $LB); XB0=$(xbal $XB); GB0=$(gbal $GB)
 wait_state b "$ID4" "done|refunded" 260
 wait_state b "$ID4L" "done|refunded" 60
 wait_state b "$ID4X" "done|refunded" 60
+wait_state b "$ID4G" "done|refunded" 120
 sleep 2
 echo "B DOGE $DB0 -> $(dbal $DB), LTC $LB0 -> $(lbal $LB), XRP $XB0 -> $(xbal $XB) after refunds"
 python3 -c "import sys; d=float('$(xbal $XB)')-float('$XB0'); sys.exit(0 if 11.99 < d <= 12 else 1)" || fail "B's XRP escrow was not refunded"
+echo "B XLM $GB0 -> $(gbal $GB) after the refund"
+python3 -c "import sys; d=float('$(gbal $GB)')-float('$GB0'); sys.exit(0 if 42.4 < d <= 42.52 else 1)" || fail "B's Stellar escrow account was not refunded (40 XLM + its 2.51 XLM reserve)"
 kill $MINER; start_a; wait_up a
 ( while true; do cli a generatetoaddress 1 "$MA" >/dev/null 2>&1 || true; sleep 1; done ) & MINER=$!
 wait_state a "$ID4" "wait_refund" 30
@@ -254,10 +313,13 @@ wait_state a "$ID3" "done|refunded" 300
 wait_state a "$ID4" "done|refunded" 200
 wait_state a "$ID4L" "done|refunded" 60
 wait_state a "$ID4X" "done|refunded" 60
+wait_state a "$ID4G" "done|refunded" 60
 sleep 3
 VA1=$(cli a getbalance)
 echo "A VYRN $VA0 -> $VA1 (mining keeps adding)"
 cli a swaplist | j '[(x["id"][:8],x["role"],x["outcome"]) for x in d]'
 for c in doge ltc dash bch; do grep -c "refused" "$DIR/fake$c.log" | sed "s/^/fake $c refusals (non-final refunds retried, duplicates): /" || true; done
 grep -c "tecNO_PERMISSION" "$DIR/fakexrpl.log" | sed 's/^/fake XRP early cancels retried: /' || true
+grep -c "failed" "$DIR/fakehorizon.log" | sed 's/^/fake Stellar transactions failed in a ledger (must be 0): /' || true
+if grep -q "failed" "$DIR/fakehorizon.log"; then fail "a Stellar transaction failed in a ledger: a failed refund would use up the escrow's pre-authorized refund"; fi
 echo "PASS: atomic swaps"

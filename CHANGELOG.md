@@ -7,6 +7,68 @@ chain rules. Every release is signed with the Vyrion release key and checked
 by the wallet before it installs (see [docs/RELEASING.md](docs/RELEASING.md)).
 Mainnet launched on 24 November 2026.
 
+## 0.22.5: optional
+
+**Atomic swaps with Stellar (XLM)**
+- Wallet → Atomic Swap now also trades VYRN against **Stellar (XLM)**, with
+  the same two codes.
+- The lock is a Stellar escrow account. Its only signers are the swap's
+  hash, the receiver's key, and a pre-authorized refund to the payer that
+  the network accepts only from the deadline on.
+  - Claiming needs the secret **and** the receiver's signature, so the
+    secret alone (public once the other side is claimed) cannot move it.
+  - Claiming publishes the secret; the payer's wallet reads it there.
+  - After the deadline the payer's wallet submits the refund.
+  - Before locking anything, the receiver's wallet checks the escrow
+    account in full, including that the refund goes to the payer at the
+    right deadline.
+- The escrow account holds about 2.51 XLM besides the swap (its minimum
+  balance and the refund fee). It goes back to the payer with the claim or
+  the refund.
+- Your Stellar address must be activated (1 XLM minimum balance as of 2024)
+  with a little extra for fees before it can receive XLM in a swap.
+- Closed ledgers are final, so there is one confirmation to wait for.
+- Sending XLM takes an optional memo: a number or a text of up to 28 bytes.
+  The first payment to a new address creates it (at least 1 XLM).
+- Data comes from the public Horizon servers (Stellar Development Foundation
+  and LOBSTR), or set `xlmapi=`.
+- Swaps from 20 to 5,000,000 XLM, with up to 7 decimals.
+- Transactions are checked byte for byte against the Stellar Go SDK. A new
+  simulator, `contrib/fakehorizon`, runs Stellar in the end-to-end test.
+- Both people need 0.22.5 for XLM swaps. Older wallets refuse those codes
+  instead of misreading them.
+
+**Fixes from a code review of the 0.22.4 swap code**
+- **Bitcoin Cash:** a malformed reply from an Electrum server (a transaction
+  with no outputs, or a length field near the integer limit) could crash
+  `vyriond`. Such replies are now refused with an error.
+- **XRP:**
+  - The wallet could miss the secret in a claim when the escrow owner's
+    account had more than 200 later transactions, and could miss escrows
+    beyond the first page. It now reads the history forward from the
+    escrow's ledger, page by page, and lists escrows page by page.
+  - A receiving account holding only the reserve could not pay the claim
+    fee. The wallet now asks for a little XRP above the reserve before you
+    offer or accept.
+  - The claim fee is capped at 1 XRP (it could reach 72 XRP if the network
+    fee spiked), and other fees at 0.05 XRP.
+  - A transaction the ledger records as failed (`tec…`) no longer counts
+    as done. The wallet waits 30 minutes before signing it again, instead
+    of paying fees over and over. Claims after the deadline and refunds
+    before it are no longer sent.
+  - Testnet X-addresses (`T…`) are refused with the same note as mainnet
+    ones.
+- Messages that list the coins or the data-service settings now name all of
+  them.
+- New unit tests for the XRP swap engine and the transaction parsers.
+
+**Coin icons on the swap page**
+- The coin picker, the coin list and the trade lines now show each coin as
+  a round icon with its full name (Dogecoin, Litecoin, Dash, Bitcoin Cash,
+  XRP, Stellar), instead of the ticker. Amounts still end with the ticker.
+- The icons are original monograms in each coin's colour, not the coins'
+  logos.
+
 ## 0.22.4: optional
 
 **Atomic swaps with Bitcoin Cash and XRP**

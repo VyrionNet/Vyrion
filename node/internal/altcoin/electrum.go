@@ -299,6 +299,9 @@ func (e *Electrum) RawTx(txid string) ([]byte, int, error) {
 		if err != nil {
 			return err
 		}
+		if len(tx.Out) == 0 { // ParseTx refuses these; never index blindly on server data
+			return errors.New("bad transaction from the server")
+		}
 		hs, err := e.history(rc, scriptHash(tx.Out[0].Script))
 		if err != nil {
 			return err

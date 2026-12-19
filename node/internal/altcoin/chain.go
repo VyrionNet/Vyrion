@@ -23,29 +23,36 @@ import (
 //	  escrows with PREIMAGE-SHA-256 conditions and CancelAfter; validated
 //	  ledgers are final (about 4 s); reserves (1 XRP + 0.2 XRP per object
 //	  as of 2024) are read from the ledger, not fixed here.
+//	Stellar: ed25519 accounts (G..., StrKey), 7 decimals (stroops); ledgers
+//	  close about every 5 s and are final; the base reserve (0.5 XLM as of
+//	  2024) and base fee (100 stroops) are read from the ledger. A swap lock
+//	  is an escrow account (stellar.go).
 //
 // All three judge time locks against median time past when relaying, which
 // the refund grace period allows for. Fee rates are set well above the
 // minimums so swap transactions confirm promptly.
 type Chain struct {
-	Ticker     string // DOGE
-	Name       string // Dogecoin
-	Main, Test *Net
-	KeyTag     string // HMAC tag for the wallet-seed key (never change)
-	FeePerKB   int64  // base units per 1000 bytes
-	MinOutput  int64  // smallest output the wallet makes (also smallest change)
-	MinSwap    int64
-	MaxSwap    int64
-	FeeReserve int64    // kept on top of a swap's amount for network fees
-	ConfSteps  []Step   // confirmations to wait for, by lock size
-	CypherPath string   // BlockCypher chain path, e.g. "doge/main"
-	SegWit     bool     // the chain has SegWit transactions (parse them)
-	ForkID     bool     // signatures use SIGHASH_FORKID (Bitcoin Cash)
-	Electrum   []string // default public Electrum servers ("host:port", TLS) when there is no BlockCypher
-	Ledger     bool     // an account ledger with escrows (XRP), not UTXOs
-	Decimals   int      // decimals the coin has (8, or 6 for XRP); amounts stay in 8-decimal units
-	RPC        []string // default public JSON-RPC servers (XRP)
-	TxExplorer string   // a public explorer URL for a txid (prefix)
+	Ticker      string // DOGE
+	Name        string // Dogecoin
+	Main, Test  *Net
+	KeyTag      string // HMAC tag for the wallet-seed key (never change)
+	FeePerKB    int64  // base units per 1000 bytes
+	MinOutput   int64  // smallest output the wallet makes (also smallest change)
+	MinSwap     int64
+	MaxSwap     int64
+	FeeReserve  int64    // kept on top of a swap's amount for network fees
+	ConfSteps   []Step   // confirmations to wait for, by lock size
+	CypherPath  string   // BlockCypher chain path, e.g. "doge/main"
+	SegWit      bool     // the chain has SegWit transactions (parse them)
+	ForkID      bool     // signatures use SIGHASH_FORKID (Bitcoin Cash)
+	Electrum    []string // default public Electrum servers ("host:port", TLS) when there is no BlockCypher
+	Ledger      bool     // an account ledger (XRP, Stellar), not UTXOs
+	Stellar     bool     // Stellar: escrow accounts instead of XRP escrows
+	Decimals    int      // decimals the coin has (8, 6 for XRP, 7 for XLM); amounts stay in 8-decimal units
+	RPC         []string // default public JSON-RPC servers (XRP)
+	Horizon     []string // default public Horizon servers (Stellar mainnet)
+	HorizonTest []string // and testnet
+	TxExplorer  string   // a public explorer URL for a txid (prefix)
 }
 
 // Step: up to Upto base units, wait N confirmations (the last step is "more").
@@ -135,8 +142,18 @@ var (
 		TxExplorer: "https://livenet.xrpl.org/transactions/",
 		RPC:        []string{"https://xrplcluster.com/", "https://s1.ripple.com:51234/", "https://s2.ripple.com:51234/"},
 	}
+	XLM = &Chain{
+		Ticker: "XLM", Name: "Stellar", KeyTag: "vyrion stellar key v1", Ledger: true, Stellar: true, Decimals: 7,
+		// units: 8 decimals (1 XLM = 100,000,000 units = 10,000,000 stroops)
+		MinSwap: 20 * Coin, MaxSwap: 5_000_000 * Coin, MinOutput: UnitsPerStroop, // 1 stroop
+		FeeReserve:  3 * Coin,       // the escrow account's reserve (2.5 XLM, returned) and fees
+		ConfSteps:   []Step{{0, 1}}, // closed ledgers are final
+		TxExplorer:  "https://stellar.expert/explorer/public/tx/",
+		Horizon:     []string{"https://horizon.stellar.org", "https://horizon.stellar.lobstr.co"},
+		HorizonTest: []string{"https://horizon-testnet.stellar.org"},
+	}
 	// Chains in the order the wallet shows them.
-	Chains = []*Chain{DOGE, LTC, DASH, BCH, XRP}
+	Chains = []*Chain{DOGE, LTC, DASH, BCH, XRP, XLM}
 )
 
 func init() {
@@ -150,11 +167,25 @@ func init() {
 	BCH.Test = &Net{Name: "test", PubKey: 111, Script: 196, CashAddr: "bchtest", Starts: "bchtest:q (or m/n/2 legacy)"}
 	XRP.Main = &Net{Name: "main", PubKey: 0, Alphabet: rippleAlphabet, NoScript: true, Starts: "r"}
 	XRP.Test = &Net{Name: "test", PubKey: 0, Alphabet: rippleAlphabet, NoScript: true, Starts: "r"}
+	XLM.Main = &Net{Name: "main", NoScript: true, Starts: "G", Passphrase: XLMPublicPassphrase}
+	XLM.Test = &Net{Name: "test", NoScript: true, Starts: "G", Passphrase: XLMTestPassphrase}
 	for _, c := range Chains {
 		c.Main.Chain, c.Test.Chain = c, c
 	}
 	// Mainnet/Testnet keep their 0.22.1 meaning: Dogecoin.
 	Mainnet, Testnet = DOGE.Main, DOGE.Test
+}
+
+// Tickers lists the coins, e.g. "DOGE, LTC, DASH, BCH, XRP and XLM".
+func Tickers() string {
+	var t []string
+	for _, c := range Chains {
+		t = append(t, c.Ticker)
+	}
+	if len(t) < 2 {
+		return strings.Join(t, "")
+	}
+	return strings.Join(t[:len(t)-1], ", ") + " and " + t[len(t)-1]
 }
 
 // ChainByTicker finds a chain by its ticker or name (any case); "" is DOGE,

@@ -341,3 +341,55 @@ func TestElectrumClient(t *testing.T) {
 		t.Fatal("Dogecoin address accepted")
 	}
 }
+
+// Data from a server must never crash the node: zero outputs, lengths that
+// run past the end (or would overflow an int), and random bytes all return
+// an error.
+func TestParseTxHostileInput(t *testing.T) {
+	good := (&Tx{Version: 2, In: []TxIn{{Prev: OutPoint{Index: 1}, Sequence: SequenceFinal}}, Out: []TxOut{{Value: 5, Script: []byte{0x51}}}}).Bytes()
+	if _, err := ParseTx(good); err != nil {
+		t.Fatal(err)
+	}
+	noOut := (&Tx{Version: 2, In: []TxIn{{Prev: OutPoint{Index: 1}, Sequence: SequenceFinal}}}).Bytes()
+	if _, err := ParseTx(noOut); err == nil || !strings.Contains(err.Error(), "without outputs") {
+		t.Fatalf("zero outputs: %v", err)
+	}
+	// input script length 0xff + 0x7fffffffffffffff and 0xffffffffffffffff
+	for _, l := range [][]byte{
+		{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f},
+		{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+		{0xfe, 0xff, 0xff, 0xff, 0x7f},
+	} {
+		b := append([]byte{2, 0, 0, 0, 1}, make([]byte, 36)...)
+		b = append(b, l...)
+		if _, err := ParseTx(b); err == nil {
+			t.Fatalf("huge length %x accepted", l)
+		}
+		// the same as a witness item length
+		w := append([]byte{2, 0, 0, 0, 0, 1, 1}, make([]byte, 36)...)
+		w = append(w, 0, 0xff, 0xff, 0xff, 0xff, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0x51, 1)
+		w = append(w, l...)
+		if _, err := ParseTx(w); err == nil {
+			t.Fatalf("huge witness length %x accepted", l)
+		}
+	}
+	// every truncation and random corruption of a real transaction
+	for i := 0; i < len(good); i++ {
+		ParseTx(good[:i])
+	}
+	seed := uint32(1)
+	for n := 0; n < 20000; n++ {
+		b := append([]byte(nil), good...)
+		for k := 0; k < 3; k++ {
+			seed = seed*1664525 + 1013904223
+			b[int(seed>>8)%len(b)] = byte(seed >> 24)
+		}
+		ParseTx(b) // must not panic
+		r := make([]byte, int(seed%300))
+		for i := range r {
+			seed = seed*1664525 + 1013904223
+			r[i] = byte(seed >> 24)
+		}
+		ParseTx(r)
+	}
+}

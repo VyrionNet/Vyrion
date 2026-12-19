@@ -17,8 +17,6 @@ func acct(t *testing.T, a string) [20]byte {
 	return d.Hash
 }
 
-func u32p(v uint32) *uint32 { return &v }
-
 // ripple-binary-codec test fixtures (escrow-*-tx.json / -binary.json).
 func TestXRPCodecFixtures(t *testing.T) {
 	for a, want := range map[string]string{
@@ -119,6 +117,9 @@ func TestXRPSignAndConditions(t *testing.T) {
 	}
 	if _, err := XRP.Main.Decode("X7AcgcsBL6XDcUb289X4mJ8djcdyKaB5hJDWMArnXr61cqZ"); err == nil || !strings.Contains(err.Error(), "destination tag") {
 		t.Fatalf("X-address: %v", err)
+	}
+	if _, err := XRP.Test.Decode("T7YChPFWifjCAXLEtg5N74c7fSAYsvSokwcmBPBUZWhxH5P"); err == nil || !strings.Contains(err.Error(), "destination tag") {
+		t.Fatalf("testnet X-address: %v", err)
 	}
 	if _, err := XRP.Main.Decode("DFpN6QqFfUm3gKNaxN6tNcab1FArL9cZLE"); err == nil {
 		t.Fatal("Dogecoin address accepted as XRP")

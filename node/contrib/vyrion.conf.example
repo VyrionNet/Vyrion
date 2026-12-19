@@ -129,6 +129,9 @@ paytxfee=0
 # XRP: public XRP Ledger servers by default; comma-separated JSON-RPC URLs
 # for others (e.g. your own rippled).
 #xrpapi=https://xrplcluster.com/
+# Stellar (XLM): public Horizon servers by default; comma-separated Horizon
+# URLs for others (e.g. your own Horizon).
+#xlmapi=https://horizon.stellar.org
 
 # Shared mining pool (PPLNS) on its own Stratum port, next to solo Stratum.
 # Blocks pay the pool, which pays miners from poolminpayout VYRN after

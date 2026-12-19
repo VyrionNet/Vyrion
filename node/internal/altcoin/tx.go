@@ -122,13 +122,28 @@ func (r *reader) take(n int) []byte {
 	if r.err != nil {
 		return nil
 	}
-	if n < 0 || r.off+n > len(r.b) {
+	if n < 0 || n > len(r.b)-r.off { // no r.off+n: it could overflow
 		r.err = io.ErrUnexpectedEOF
 		return nil
 	}
 	b := r.b[r.off : r.off+n]
 	r.off += n
 	return b
+}
+
+// takeVar reads a varint length and then that many bytes, refusing lengths
+// beyond the data left (before converting to int, so a huge value from an
+// untrusted server cannot wrap around).
+func (r *reader) takeVar() []byte {
+	n := r.varint()
+	if r.err != nil {
+		return nil
+	}
+	if n > uint64(len(r.b)-r.off) {
+		r.err = io.ErrUnexpectedEOF
+		return nil
+	}
+	return r.take(int(n))
 }
 
 func (r *reader) u32() uint32 {
@@ -195,18 +210,21 @@ func ParseTx(b []byte) (*Tx, error) {
 		var in TxIn
 		copy(in.Prev.Hash[:], r.take(32))
 		in.Prev.Index = r.u32()
-		in.Script = append([]byte(nil), r.take(int(r.varint()))...)
+		in.Script = append([]byte(nil), r.takeVar()...)
 		in.Sequence = r.u32()
 		t.In = append(t.In, in)
 	}
 	m := r.varint()
+	if m == 0 && r.err == nil {
+		return nil, errors.New("transaction without outputs")
+	}
 	if m > 10000 {
 		return nil, errors.New("too many outputs")
 	}
 	for i := uint64(0); i < m && r.err == nil; i++ {
 		var o TxOut
 		o.Value = int64(r.u64())
-		o.Script = append([]byte(nil), r.take(int(r.varint()))...)
+		o.Script = append([]byte(nil), r.takeVar()...)
 		t.Out = append(t.Out, o)
 	}
 	if segwit {
@@ -217,7 +235,7 @@ func ParseTx(b []byte) (*Tx, error) {
 				return nil, errors.New("too many witness items")
 			}
 			for j := uint64(0); j < k && r.err == nil; j++ {
-				t.Witness[i] = append(t.Witness[i], append([]byte(nil), r.take(int(r.varint()))...))
+				t.Witness[i] = append(t.Witness[i], append([]byte(nil), r.takeVar()...))
 			}
 		}
 	}

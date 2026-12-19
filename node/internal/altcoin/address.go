@@ -16,16 +16,17 @@ import (
 
 // Net is one network of a chain: its address prefixes (chainparams.cpp).
 type Net struct {
-	Name      string
-	PubKey    byte   // P2PKH address version
-	Script    byte   // P2SH address version
-	ScriptAlt byte   // older P2SH version still accepted (Litecoin "3..."), 0 = none
-	HRP       string // bech32 prefix for segwit addresses (send only), "" = none
-	CashAddr  string // CashAddr prefix (Bitcoin Cash): addresses are shown in that form
-	Alphabet  string // base58 alphabet ("" = Bitcoin's; XRP has its own)
-	NoScript  bool   // the chain has no script addresses (XRP accounts)
-	Starts    string // what its addresses start with (for messages)
-	Chain     *Chain
+	Name       string
+	PubKey     byte   // P2PKH address version
+	Script     byte   // P2SH address version
+	ScriptAlt  byte   // older P2SH version still accepted (Litecoin "3..."), 0 = none
+	HRP        string // bech32 prefix for segwit addresses (send only), "" = none
+	CashAddr   string // CashAddr prefix (Bitcoin Cash): addresses are shown in that form
+	Alphabet   string // base58 alphabet ("" = Bitcoin's; XRP has its own)
+	NoScript   bool   // the chain has no script addresses (XRP accounts)
+	Passphrase string // Stellar network passphrase
+	Starts     string // what its addresses start with (for messages)
+	Chain      *Chain
 }
 
 // Mainnet and Testnet are Dogecoin's (set in chain.go), as in 0.22.1.
@@ -160,6 +161,9 @@ func (n *Net) wrong() error {
 // Decode parses an address of this network.
 func (n *Net) Decode(s string) (Address, error) {
 	s = strings.TrimSpace(s)
+	if n.Passphrase != "" { // Stellar keys are not hashes: see DecodeXLMAddress
+		return Address{}, errors.New("internal: Stellar addresses are read with DecodeXLMAddress")
+	}
 	if n.CashAddr != "" && (strings.Contains(s, ":") || (len(s) >= 42 && strings.ContainsAny(strings.ToLower(s[:1]), "qpzr"))) {
 		typ, h, err := cashDecode(n.CashAddr, s)
 		if err != nil {
@@ -183,7 +187,7 @@ func (n *Net) Decode(s string) (Address, error) {
 		}
 		return Address{Witness: true, WitVer: ver, Program: prog}, nil
 	}
-	if n.NoScript && strings.HasPrefix(s, "X") && len(s) > 40 {
+	if n.NoScript && (strings.HasPrefix(s, "X") || strings.HasPrefix(s, "T")) && len(s) >= 46 { // mainnet X..., testnet T...
 		return Address{}, errors.New("X-addresses are not supported: use the r... address and enter the destination tag separately")
 	}
 	v, p, err := checkDecodeA(n.alpha(), s)

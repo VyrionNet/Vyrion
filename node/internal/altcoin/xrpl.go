@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -362,9 +361,25 @@ func SecretFromFulfillment(f []byte, hash [32]byte) ([32]byte, bool) {
 	return s, sha256.Sum256(s[:]) == hash
 }
 
+// Fee ceilings (drops). The network fee rises with load; these keep a claim
+// from ever costing more than a small, known amount. A transaction priced
+// below the current open-ledger fee waits in the queue or is retried, and
+// the swap deadlines leave hours for that.
+const (
+	MaxXRPFee       = 50_000    // 0.05 XRP for an ordinary transaction
+	MaxXRPFinishFee = 1_000_000 // 1 XRP for an EscrowFinish
+)
+
 // EscrowFinishFee is the cost of an EscrowFinish with a 36-byte
-// fulfillment: base × (33 + ceil(36/16)) (xrpl.org, EscrowFinish cost).
-func EscrowFinishFee(base int64) int64 { return base * (33 + (36+15)/16) }
+// fulfillment: base × (33 + ceil(36/16)) (xrpl.org, EscrowFinish cost),
+// at most MaxXRPFinishFee.
+func EscrowFinishFee(base int64) int64 {
+	f := base * (33 + (36+15)/16)
+	if f > MaxXRPFinishFee {
+		f = MaxXRPFinishFee
+	}
+	return f
+}
 
 // ---- client for public XRP Ledger servers (JSON-RPC) ------------------------
 
@@ -533,8 +548,8 @@ func (x *XRPL) State() (XRPLedgerState, error) {
 		base = 10
 	}
 	fee := int64(float64(base)*lf*1.2 + 0.999)
-	if fee > 2_000_000 { // never more than 2 XRP for one transaction
-		fee = 2_000_000
+	if fee > MaxXRPFee {
+		fee = MaxXRPFee
 	}
 	idx := lg.LedgerIndex
 	if idx == 0 {
@@ -566,6 +581,7 @@ type XRPTxStatus struct {
 	Owner     string
 	OfferSeq  uint32
 	Fulfill   string
+	Ledger    uint32 // ledger it was validated in
 }
 
 func (x *XRPL) Tx(hash string) (XRPTxStatus, error) {
@@ -576,6 +592,7 @@ func (x *XRPL) Tx(hash string) (XRPTxStatus, error) {
 		Owner           string `json:"Owner"`
 		OfferSequence   uint32 `json:"OfferSequence"`
 		Fulfillment     string `json:"Fulfillment"`
+		LedgerIndex     uint32 `json:"ledger_index"`
 		Meta            struct {
 			Result string `json:"TransactionResult"`
 		} `json:"meta"`
@@ -587,7 +604,7 @@ func (x *XRPL) Tx(hash string) (XRPTxStatus, error) {
 	if err != nil {
 		return XRPTxStatus{}, err
 	}
-	return XRPTxStatus{true, r.Validated, r.Meta.Result, r.Sequence, r.TransactionType, r.Owner, r.OfferSequence, r.Fulfillment}, nil
+	return XRPTxStatus{true, r.Validated, r.Meta.Result, r.Sequence, r.TransactionType, r.Owner, r.OfferSequence, r.Fulfillment, r.LedgerIndex}, nil
 }
 
 // XRPEscrow is an escrow the ledger holds.
@@ -601,44 +618,66 @@ type XRPEscrow struct {
 	DestTag              *uint32
 }
 
-// Escrows lists the escrows owned by (or naming) addr in the validated ledger.
+// Escrows lists the escrows owned by (or naming) addr in the validated
+// ledger, following the server's pages (marker) to the end.
 func (x *XRPL) Escrows(addr string) ([]XRPEscrow, error) {
-	var r struct {
-		Objects []struct {
-			Account       string  `json:"Account"`
-			Destination   string  `json:"Destination"`
-			Amount        any     `json:"Amount"`
-			Condition     string  `json:"Condition"`
-			CancelAfter   uint32  `json:"CancelAfter"`
-			FinishAfter   uint32  `json:"FinishAfter"`
-			PreviousTxnID string  `json:"PreviousTxnID"`
-			DestTag       *uint32 `json:"DestinationTag"`
-		} `json:"account_objects"`
-	}
-	err := x.call("account_objects", map[string]any{"account": addr, "type": "escrow", "ledger_index": "validated", "limit": 400}, &r)
-	if IsXRPLCode(err, "actNotFound") {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
 	var out []XRPEscrow
-	for _, o := range r.Objects {
-		s, ok := o.Amount.(string) // XRP amounts are strings of drops; tokens are objects
-		if !ok {
-			continue
+	var marker any
+	for page := 0; page < 200; page++ {
+		var r struct {
+			Objects []struct {
+				Account       string  `json:"Account"`
+				Destination   string  `json:"Destination"`
+				Amount        any     `json:"Amount"`
+				Condition     string  `json:"Condition"`
+				CancelAfter   uint32  `json:"CancelAfter"`
+				FinishAfter   uint32  `json:"FinishAfter"`
+				PreviousTxnID string  `json:"PreviousTxnID"`
+				DestTag       *uint32 `json:"DestinationTag"`
+			} `json:"account_objects"`
+			Marker any `json:"marker"`
 		}
-		d, err := dropsOf(s)
+		q := map[string]any{"account": addr, "type": "escrow", "ledger_index": "validated", "limit": 400}
+		if marker != nil {
+			q["marker"] = marker
+		}
+		err := x.call("account_objects", q, &r)
+		if IsXRPLCode(err, "actNotFound") {
+			return nil, nil
+		}
 		if err != nil {
-			continue
+			return nil, err
 		}
-		out = append(out, XRPEscrow{o.Account, o.Destination, d, strings.ToUpper(o.Condition), o.CancelAfter, o.FinishAfter, o.PreviousTxnID, o.DestTag})
+		for _, o := range r.Objects {
+			s, ok := o.Amount.(string) // XRP amounts are strings of drops; tokens are objects
+			if !ok {
+				continue
+			}
+			d, err := dropsOf(s)
+			if err != nil {
+				continue
+			}
+			out = append(out, XRPEscrow{o.Account, o.Destination, d, strings.ToUpper(o.Condition), o.CancelAfter, o.FinishAfter, o.PreviousTxnID, o.DestTag})
+		}
+		if r.Marker == nil {
+			return out, nil
+		}
+		marker = r.Marker
 	}
-	return out, nil
+	return nil, errors.New("too many escrow pages from the server")
 }
 
-// AccountTxs are recent validated transactions touching addr (newest first).
-func (x *XRPL) AccountTxs(addr string, limit int) ([]XRPTxStatus, []string, error) {
+// AccountTxPage is one page of an account's validated transactions.
+type AccountTxPage struct {
+	Txs    []XRPTxStatus
+	IDs    []string
+	Marker any // nil on the last page
+}
+
+// AccountTxsFrom returns addr's validated transactions from ledger minLedger
+// onward, oldest first, one page at a time (pass the previous page's
+// Marker to continue).
+func (x *XRPL) AccountTxsFrom(addr string, minLedger uint32, marker any) (AccountTxPage, error) {
 	var r struct {
 		Transactions []struct {
 			Tx struct {
@@ -648,38 +687,38 @@ func (x *XRPL) AccountTxs(addr string, limit int) ([]XRPTxStatus, []string, erro
 				OfferSequence   uint32 `json:"OfferSequence"`
 				Fulfillment     string `json:"Fulfillment"`
 				Sequence        uint32 `json:"Sequence"`
+				LedgerIndex     uint32 `json:"ledger_index"`
 			} `json:"tx"`
 			Meta struct {
 				Result string `json:"TransactionResult"`
 			} `json:"meta"`
 			Validated bool `json:"validated"`
 		} `json:"transactions"`
+		Marker any `json:"marker"`
 	}
-	err := x.call("account_tx", map[string]any{"account": addr, "ledger_index_min": -1, "ledger_index_max": -1, "limit": limit, "forward": false}, &r)
+	min := int64(minLedger)
+	if minLedger == 0 {
+		min = -1
+	}
+	q := map[string]any{"account": addr, "ledger_index_min": min, "ledger_index_max": -1, "limit": 200, "forward": true}
+	if marker != nil {
+		q["marker"] = marker
+	}
+	err := x.call("account_tx", q, &r)
 	if IsXRPLCode(err, "actNotFound") {
-		return nil, nil, nil
+		return AccountTxPage{}, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return AccountTxPage{}, err
 	}
-	var st []XRPTxStatus
-	var ids []string
+	var p AccountTxPage
 	for _, t := range r.Transactions {
-		st = append(st, XRPTxStatus{true, t.Validated, t.Meta.Result, t.Tx.Sequence, t.Tx.TransactionType, t.Tx.Owner, t.Tx.OfferSequence, t.Tx.Fulfillment})
-		ids = append(ids, t.Tx.Hash)
+		p.Txs = append(p.Txs, XRPTxStatus{true, t.Validated, t.Meta.Result, t.Tx.Sequence, t.Tx.TransactionType, t.Tx.Owner, t.Tx.OfferSequence, t.Tx.Fulfillment, t.Tx.LedgerIndex})
+		p.IDs = append(p.IDs, t.Tx.Hash)
 	}
-	return st, ids, nil
+	p.Marker = r.Marker
+	return p, nil
 }
 
 // XRPAddress turns an account ID into an r... address.
 func XRPAddress(id [20]byte) string { return XRP.Main.PKHAddress(id) }
-
-// sortedKeys is a helper for deterministic output in tests.
-func sortedKeys(m map[string]any) []string {
-	var k []string
-	for x := range m {
-		k = append(k, x)
-	}
-	sort.Strings(k)
-	return k
-}

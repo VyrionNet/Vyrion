@@ -24,7 +24,7 @@
 #      Encrypt certificates, renewed automatically), forwarding to the explorer.
 set -euo pipefail
 
-VYRION_VERSION="${VYRION_VERSION:-0.22.4}"
+VYRION_VERSION="${VYRION_VERSION:-0.22.5}"
 PUBLIC_IP="${PUBLIC_IP:-77.216.203.102}"
 DOMAIN="${DOMAIN:-vyrionnet.com}"
 EXPLORER_BIND=127.0.0.1:8080

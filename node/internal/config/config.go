@@ -119,6 +119,7 @@ type Config struct {
 	DashAPIToken  string
 	BchAPI        string  // electrum:host:port,... or a Blockbook URL; default: public Electrum servers
 	XrpAPI        string  // XRP Ledger JSON-RPC server URLs; default: public servers
+	XlmAPI        string  // Stellar Horizon server URLs; default: public servers
 	SwapTimeScale float64 // regtest only: divide swap deadlines (tests)
 
 	explicit map[string]bool
@@ -388,6 +389,8 @@ func (c *Config) Set(k, v string) error {
 		c.BchAPI = v
 	case "xrpapi":
 		c.XrpAPI = v
+	case "xlmapi":
+		c.XlmAPI = v
 	case "swaptimescale":
 		c.SwapTimeScale, err = strconv.ParseFloat(v, 64)
 	case "lockmaxamount":
