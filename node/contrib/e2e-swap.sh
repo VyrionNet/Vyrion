@@ -13,6 +13,9 @@
 #      runs alongside with LTC.
 #   5. A sells VYRN for LTC; 6. A sells DASH for VYRN; sending LTC to a
 #      bech32 address and DASH out of the wallet.
+#   7. A sells VYRN for XRP (B funds an escrow); 8. A sells XRP for VYRN (A
+#      funds it); 9. A sells VYRN for BCH; XRP sends with a destination tag
+#      and the activation rule. Scenario 4 also refunds an XRP escrow.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 go build -o bin/ ./cmd/vyriond ./cmd/vyrion-cli ./contrib/fakedoge
@@ -22,8 +25,10 @@ mkdir -p "$DIR"/{a,b}
 DOGE=127.0.0.1:47100
 LTC=127.0.0.1:47101
 DASH=127.0.0.1:47102
+BCH=127.0.0.1:47103
+XRPL=127.0.0.1:47110
 SCALE=150
-conf() { printf 'dogeapi=http://%s\nltcapi=http://%s\ndashapi=http://%s\nswaptimescale=%s\n' "$DOGE" "$LTC" "$DASH" "$1" > "$DIR/$2/vyrion.conf"; }
+conf() { printf 'dogeapi=http://%s\nltcapi=http://%s\ndashapi=http://%s\nbchapi=http://%s\nxrpapi=http://%s/\nswaptimescale=%s\n' "$DOGE" "$LTC" "$DASH" "$BCH" "$XRPL" "$1" > "$DIR/$2/vyrion.conf"; }
 conf $SCALE a; conf $SCALE b
 COMMON=(-network regtest -modelbackend mock -printtoconsole=false -seeds=0 -updatecheck=0)
 start_a() { $B/vyriond -datadir "$DIR/a" "${COMMON[@]}" -listen 127.0.0.1:47001 -externalurl http://127.0.0.1:47001 -rpcport 47002 -stratumport 47003 -addnode 127.0.0.1:47011 & }
@@ -33,10 +38,12 @@ j() { python3 -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1
 fail() { echo "FAIL: $*"; for d in a b; do echo "--- $d swaps"; cli $d swaplist 2>/dev/null | j '[(x["id"][:8],x["role"],x["state"],x["last_error"]) for x in d]' || true; done; exit 1; }
 wait_up() { for _ in $(seq 1 80); do cli "$1" getblockcount >/dev/null 2>&1 && return 0; sleep 0.25; done; fail "$1 not up"; }
 stop() { cli "$1" stop >/dev/null 2>&1 || true; for _ in $(seq 1 40); do cli "$1" getblockcount >/dev/null 2>&1 || return 0; sleep 0.25; done; }
-cleanup() { kill $MINER 2>/dev/null || true; stop a; stop b; kill $FD $FL $FS 2>/dev/null || true; }
+cleanup() { kill $MINER 2>/dev/null || true; stop a; stop b; kill $FD $FL $FS $FB $FX 2>/dev/null || true; }
 $B/fakedoge -listen $DOGE -every 1s > "$DIR/fakedoge.log" 2>&1 & FD=$!
 $B/fakedoge -coin LTC -listen $LTC -every 1s > "$DIR/fakeltc.log" 2>&1 & FL=$!
 $B/fakedoge -coin DASH -listen $DASH -every 1s > "$DIR/fakedash.log" 2>&1 & FS=$!
+$B/fakedoge -coin BCH -listen $BCH -every 1s > "$DIR/fakebch.log" 2>&1 & FB=$!
+$B/fakexrpl -listen $XRPL -every 1s > "$DIR/fakexrpl.log" 2>&1 & FX=$!
 MINER=""
 trap cleanup EXIT
 start_a; start_b; wait_up a; wait_up b
@@ -58,9 +65,20 @@ case "$LA" in m*|n*) ;; *) fail "LTC testnet address $LA";; esac
 case "$SA" in y*) ;; *) fail "DASH testnet address $SA";; esac
 for a in $LA $LB; do curl -s -X POST "http://$LTC/faucet?addr=$a&amount=20" >/dev/null; done
 for a in $SA $SB; do curl -s -X POST "http://$DASH/faucet?addr=$a&amount=50" >/dev/null; done
+BA=$(cli a coininfo BCH | j 'd["address"]'); BB=$(cli b coininfo BCH | j 'd["address"]')
+XA=$(cli a coininfo XRP | j 'd["address"]'); XB=$(cli b coininfo XRP | j 'd["address"]')
+echo "A bch $BA xrp $XA, B bch $BB xrp $XB"
+case "$BA" in bchtest:q*) ;; *) fail "BCH testnet address $BA";; esac
+case "$XA" in r*) ;; *) fail "XRP address $XA";; esac
+cli a coininfo XRP | j 'd.get("error","")' | grep -q "not activated" || fail "unfunded XRP account should say not activated"
+OUT=$(cli a swapoffer sell_vyrn 6 20 XRP 2>&1 || true); echo "$OUT" | grep -q "must be activated" || fail "XRP offer before activation: $OUT"
+for a in $BA $BB; do curl -s -X POST "http://$BCH/faucet?addr=$a&amount=5" >/dev/null; done
+for a in $XA $XB; do curl -s "http://$XRPL/faucet?addr=$a&amount=100" >/dev/null; done
 sleep 4
 dbal() { curl -s "http://$DOGE/balance/$1" | j 'float(d["confirmed"])'; }
 lbal() { curl -s "http://$LTC/balance/$1" | j 'float(d["confirmed"])'; }
+bbal() { curl -s "http://$BCH/balance/$1" | j 'float(d["confirmed"])'; }
+xbal() { curl -s "http://$XRPL/balance/$1" | j 'float(d["confirmed"])'; }
 sbal() { curl -s "http://$DASH/balance/$1" | j 'float(d["confirmed"])'; }
 cli a coininfo | j '[(x["coin"], x["balance"], x["service"]) for x in d]'
 echo "DOGE: A $(dbal $DA) B $(dbal $DB)   VYRN: A $(cli a getbalance) B $(cli b getbalance)"
@@ -136,6 +154,54 @@ OUT=$(cli a coinsend DASH "$LB" 1 2>&1 || true); echo "$OUT" | grep -q "not a Da
 OUT=$(cli a coinsend LTC "${TL%?}q" 1 2>&1 || true); echo "$OUT" | grep -qi "checksum\|not a Litecoin" || fail "bad bech32: $OUT"
 OUT=$(cli a swapoffer sell_vyrn 6 0.001 LTC 2>&1 || true); echo "$OUT" | grep -q "smallest swap" || fail "tiny LTC swap: $OUT"
 
+echo "== 7. A sells 6 VYRN for 20 XRP (B funds the escrow) =="
+VB0=$(cli b getbalance); XA0=$(xbal $XA)
+cli a coininfo XRP | j '("A XRP free above reserve", d["balance"], d["service"])'
+O=$(cli a swapoffer sell_vyrn 6 20 XRP); ID=$(echo "$O" | j 'd["id"]')
+OUT=$(cli a swapoffer sell_vyrn 6 20.0000001 XRP 2>&1 || true); echo "$OUT" | grep -q "6 decimals" || fail "XRP with 7 decimals: $OUT"
+P=$(cli b swappreview "$(echo "$O" | j 'd["offer_code"]')"); echo "B sees: gives $(echo "$P" | j 'd["you_give"]'), waits $(echo "$P" | j 'd["coin_confirmations"]') XRP confirmation(s)"
+ACC=$(cli b swapaccept "$(echo "$O" | j 'd["offer_code"]')" | j 'd["accept_code"]')
+cli a swapstart "$ACC" >/dev/null
+wait_state a "$ID" "done|completed" 240
+wait_state b "$ID" "done|completed" 120
+sleep 2
+XA1=$(xbal $XA); VB1=$(cli b getbalance); echo "A XRP $XA0 -> $XA1, B VYRN $VB0 -> $VB1"
+python3 -c "import sys; d=float('$XA1')-float('$XA0'); sys.exit(0 if 19.999 < d < 20 else 1)" || fail "A did not get ~20 XRP"
+python3 -c "import sys; sys.exit(0 if 5.99 < float('$VB1')-float('$VB0') <= 6 else 1)" || fail "B did not get ~6 VYRN"
+
+echo "== 8. A sells 15 XRP for 5 VYRN (A funds the escrow) =="
+XB0=$(xbal $XB)
+O=$(cli a swapoffer sell_xrp 5 15); ID=$(echo "$O" | j 'd["id"]')
+ACC=$(cli b swapaccept "$(echo "$O" | j 'd["offer_code"]')" | j 'd["accept_code"]')
+cli a swapstart "$ACC" >/dev/null
+wait_state a "$ID" "done|completed" 240
+wait_state b "$ID" "done|completed" 120
+sleep 2
+XB1=$(xbal $XB); echo "B XRP $XB0 -> $XB1"
+python3 -c "import sys; d=float('$XB1')-float('$XB0'); sys.exit(0 if 14.999 < d < 15 else 1)" || fail "B did not get ~15 XRP"
+
+echo "== 9. A sells 6 VYRN for 0.5 BCH =="
+BA0=$(bbal $BA)
+O=$(cli a swapoffer sell_vyrn 6 0.5 BCH); ID=$(echo "$O" | j 'd["id"]')
+ACC=$(cli b swapaccept "$(echo "$O" | j 'd["offer_code"]')" | j 'd["accept_code"]')
+cli a swapstart "$ACC" >/dev/null
+wait_state a "$ID" "done|completed" 240
+wait_state b "$ID" "done|completed" 120
+sleep 3
+BA1=$(bbal $BA); echo "A BCH $BA0 -> $BA1"
+python3 -c "import sys; d=float('$BA1')-float('$BA0'); sys.exit(0 if 0.4999 < d < 0.5 else 1)" || fail "A did not get ~0.5 BCH"
+
+echo "== sending XRP and BCH =="
+NEW=rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH  # a valid address that has never been funded
+OUT=$(cli a coinsend XRP "$NEW" 0.5 2>&1 || true); echo "$OUT" | grep -q "not activated" || fail "XRP to an unfunded account: $OUT"
+OUT=$(cli a coinsend XRP "$XB" 2.5 12345 2>&1) || fail "XRP send with tag: $OUT"
+echo "XRP send with destination tag: $(echo "$OUT" | j 'd["txid"][:16]') fee $(echo "$OUT" | j 'd["fee"]')"
+OUT=$(cli a coinsend XRP "$XB" 1000 2>&1 || true); echo "$OUT" | grep -q "at most" || fail "XRP overspend: $OUT"
+OUT=$(cli a coinsend DOGE "$DB" 2 7 2>&1 || true); echo "$OUT" | grep -q "only for XRP" || fail "tag on DOGE: $OUT"
+OUT=$(cli a coinsend BCH "$BB" 0.1 2>&1) || fail "BCH send: $OUT"
+OUT=$(cli a coinsend BCH "${BB#bchtest:}" 0.1 2>&1) || fail "BCH send without prefix: $OUT"
+OUT=$(cli a coinsend BCH "$DB" 0.1 2>&1 || true); echo "$OUT" | grep -q "not a Bitcoin Cash" || fail "BCH to a DOGE address: $OUT"
+
 echo "== bad codes =="
 OUT=$(cli b swapaccept "VYRNSWAP-OFFER-abc-12345678" 2>&1 || true); echo "$OUT" | grep -q "damaged" || fail "damaged code: $OUT"
 OUT=$(cli a swapstart "$ACC" 2>&1 || true); echo "$OUT" | grep -q "already started" || fail "reused accept code: $OUT"
@@ -164,25 +230,34 @@ cli a swapstart "$ACC" >/dev/null
 O=$(cli a swapoffer sell_vyrn 2 1.5 LTC); ID4L=$(echo "$O" | j 'd["id"]')
 ACC=$(cli b swapaccept "$(echo "$O" | j 'd["offer_code"]')" | j 'd["accept_code"]')
 cli a swapstart "$ACC" >/dev/null
+O=$(cli a swapoffer sell_vyrn 2 12 XRP); ID4X=$(echo "$O" | j 'd["id"]')
+ACC=$(cli b swapaccept "$(echo "$O" | j 'd["offer_code"]')" | j 'd["accept_code"]')
+cli a swapstart "$ACC" >/dev/null
 wait_state b "$ID4" "wait_secret" 90
 wait_state b "$ID4L" "wait_secret" 90
+wait_state b "$ID4X" "wait_secret" 90
 kill $MINER; stop a
 # keep B's chain moving without A: B mines
 BM=$(cli b getnewaddress)
 ( while true; do cli b generatetoaddress 1 "$BM" >/dev/null 2>&1 || true; sleep 1; done ) & MINER=$!
-DB0=$(dbal $DB); LB0=$(lbal $LB)
+DB0=$(dbal $DB); LB0=$(lbal $LB); XB0=$(xbal $XB)
 wait_state b "$ID4" "done|refunded" 260
 wait_state b "$ID4L" "done|refunded" 60
-echo "B DOGE $DB0 -> $(dbal $DB), LTC $LB0 -> $(lbal $LB) after refunds"
+wait_state b "$ID4X" "done|refunded" 60
+sleep 2
+echo "B DOGE $DB0 -> $(dbal $DB), LTC $LB0 -> $(lbal $LB), XRP $XB0 -> $(xbal $XB) after refunds"
+python3 -c "import sys; d=float('$(xbal $XB)')-float('$XB0'); sys.exit(0 if 11.99 < d <= 12 else 1)" || fail "B's XRP escrow was not refunded"
 kill $MINER; start_a; wait_up a
 ( while true; do cli a generatetoaddress 1 "$MA" >/dev/null 2>&1 || true; sleep 1; done ) & MINER=$!
 wait_state a "$ID4" "wait_refund" 30
 wait_state a "$ID3" "done|refunded" 300
 wait_state a "$ID4" "done|refunded" 200
 wait_state a "$ID4L" "done|refunded" 60
+wait_state a "$ID4X" "done|refunded" 60
 sleep 3
 VA1=$(cli a getbalance)
 echo "A VYRN $VA0 -> $VA1 (mining keeps adding)"
 cli a swaplist | j '[(x["id"][:8],x["role"],x["outcome"]) for x in d]'
-for c in doge ltc dash; do grep -c "refused" "$DIR/fake$c.log" | sed "s/^/fake $c refusals (non-final refunds retried, duplicates): /" || true; done
+for c in doge ltc dash bch; do grep -c "refused" "$DIR/fake$c.log" | sed "s/^/fake $c refusals (non-final refunds retried, duplicates): /" || true; done
+grep -c "tecNO_PERMISSION" "$DIR/fakexrpl.log" | sed 's/^/fake XRP early cancels retried: /' || true
 echo "PASS: atomic swaps"

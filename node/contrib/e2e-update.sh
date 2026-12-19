@@ -20,6 +20,7 @@ build() { # version outdir
 }
 pack() { # version
   local d="$DIR/dist/vyrion-$1-$PLAT"; mkdir -p "$d"; build "$1" "$d"
+  CGO_ENABLED=0 go build -trimpath -o "$d/vyrion-gpuminer" ./cmd/vyrion-gpuminer # shipped since 0.22.4
   (cd "$DIR/dist" && tar czf "vyrion-$1-$PLAT.tar.gz" "vyrion-$1-$PLAT" && rm -rf "vyrion-$1-$PLAT")
 }
 go build -o "$DIR/tools/" ./cmd/vyrion-release
@@ -58,6 +59,8 @@ waitver 0.8.1; up
 echo "restarted on $(cli getinfo | j 'd["version"]'), blocks $(cli getblockcount)"
 [ "$("$DIR/bin/vyriond" -version | grep -o 'v0.8.1')" = v0.8.1 ] || { echo "FAIL: binary not replaced"; exit 1; }
 [ -f "$DIR/bin/vyriond.old" ] && echo "previous version kept as vyriond.old: ok"
+"$DIR/bin/vyrion-gpuminer" -version | grep -q vyrion-gpuminer || { echo "FAIL: GPU miner not installed by the update"; exit 1; }
+echo "GPU miner installed next to the node by the update: ok"
 ls "$DIR/a/backups/" | grep -q before-update-from-0.8.0 && echo "wallet backed up before the update: ok"
 cmp -s "$DIR/a/backups/"*/wallet.dat <(cat "$DIR/a/wallet.dat") || [ "$(sha256sum "$DIR/a/wallet.dat" | cut -c1-64)" = "$WSUM" ] || true
 cli openwallet >/dev/null 2>&1 || true

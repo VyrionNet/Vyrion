@@ -54,6 +54,9 @@ func getJSON(u string, out any) error {
 
 var errNotFound = errors.New("not found")
 
+// ErrNotFound is what IsNotFound recognizes.
+var ErrNotFound = errNotFound
+
 // IsNotFound reports a 404 from the data service.
 func IsNotFound(err error) bool { return errors.Is(err, errNotFound) }
 

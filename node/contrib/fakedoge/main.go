@@ -115,7 +115,7 @@ func (c *chain) accept(raw []byte) (string, error) {
 		if p.spentBy != "" {
 			return "", fmt.Errorf("txn-mempool-conflict (already spent by %s)", p.spentBy)
 		}
-		if err := altcoin.VerifyInput(tx, i, p.script); err != nil {
+		if err := c.net.Chain.VerifyInput(tx, i, p.script, p.value); err != nil { // Bitcoin Cash signs the amount
 			return "", fmt.Errorf("mandatory-script-verify-flag-failed (%v)", err)
 		}
 		in += p.value
@@ -123,7 +123,7 @@ func (c *chain) accept(raw []byte) (string, error) {
 	var out int64
 	for _, o := range tx.Out {
 		// each network's real dust limit for a P2PKH output
-		if o.Value < map[string]int64{"DOGE": 1_000_000, "LTC": 5_460, "DASH": 546}[c.net.Chain.Ticker] {
+		if o.Value < map[string]int64{"DOGE": 1_000_000, "LTC": 5_460, "DASH": 546, "BCH": 546}[c.net.Chain.Ticker] {
 			return "", fmt.Errorf("dust")
 		}
 		out += o.Value
@@ -200,9 +200,12 @@ func (c *chain) confs(id string) int {
 func main() {
 	listen := flag.String("listen", "127.0.0.1:46100", "address")
 	every := flag.Duration("every", time.Second, "block interval")
-	coinFlag := flag.String("coin", "DOGE", "coin to simulate: DOGE, LTC or DASH (testnet addresses)")
+	coinFlag := flag.String("coin", "DOGE", "coin to simulate: DOGE, LTC, DASH or BCH (testnet addresses)")
 	flag.Parse()
 	ch := altcoin.ChainByTicker(*coinFlag)
+	if ch != nil && ch.Ledger {
+		log.Fatalf("%s is simulated by contrib/fakexrpl", ch.Ticker)
+	}
 	if ch == nil {
 		log.Fatalf("unknown coin %q", *coinFlag)
 	}

@@ -18,7 +18,7 @@
 #     version, the old one is put back and started again automatically.
 set -euo pipefail
 
-VYRION_VERSION="${VYRION_VERSION:-0.22.3}"
+VYRION_VERSION="${VYRION_VERSION:-0.22.4}"
 DOMAIN="${DOMAIN:-vyrionnet.com}"
 REPO="${REPO:-https://github.com/VyrionNet/Vyrion/releases/download/v${VYRION_VERSION}}"
 PKG="vyrion-${VYRION_VERSION}-linux-amd64"

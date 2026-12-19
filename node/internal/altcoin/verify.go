@@ -15,6 +15,20 @@ import (
 // 3,464,751). Unknown opcodes fail. Used to check every transaction before
 // it is broadcast (and by the tests' simulated Dogecoin network).
 func VerifyInput(tx *Tx, idx int, prevScript []byte) error {
+	return DOGE.VerifyInput(tx, idx, prevScript, 0)
+}
+
+// vctx is what a signature check needs beyond the transaction: the chain's
+// signing rules and the amount of the coin being spent (Bitcoin Cash signs it).
+type vctx struct {
+	c      *Chain
+	amount int64
+}
+
+// VerifyInput on chain c; amount is the value of the coin input idx spends
+// (needed for Bitcoin Cash signatures, ignored elsewhere).
+func (c *Chain) VerifyInput(tx *Tx, idx int, prevScript []byte, amount int64) error {
+	v := vctx{c, amount}
 	if idx >= len(tx.In) {
 		return errors.New("no such input")
 	}
@@ -22,12 +36,12 @@ func VerifyInput(tx *Tx, idx int, prevScript []byte) error {
 	if !pushOnly(sig) {
 		return errors.New("scriptSig is not push-only")
 	}
-	stack, err := run(tx, idx, sig, nil, nil)
+	stack, err := v.run(tx, idx, sig, nil, nil)
 	if err != nil {
 		return fmt.Errorf("scriptSig: %w", err)
 	}
 	copyStack := append([][]byte(nil), stack...)
-	stack, err = run(tx, idx, prevScript, stack, prevScript)
+	stack, err = v.run(tx, idx, prevScript, stack, prevScript)
 	if err != nil {
 		return err
 	}
@@ -40,7 +54,7 @@ func VerifyInput(tx *Tx, idx int, prevScript []byte) error {
 			return errors.New("P2SH without redeem script")
 		}
 		redeem := copyStack[len(copyStack)-1]
-		stack, err = run(tx, idx, redeem, copyStack[:len(copyStack)-1], redeem)
+		stack, err = v.run(tx, idx, redeem, copyStack[:len(copyStack)-1], redeem)
 		if err != nil {
 			return fmt.Errorf("redeem script: %w", err)
 		}
@@ -101,7 +115,7 @@ func lowS(der []byte) bool {
 	return s.Cmp(halfOrder) <= 0
 }
 
-func run(tx *Tx, idx int, script []byte, stack [][]byte, scriptCode []byte) ([][]byte, error) {
+func (v vctx) run(tx *Tx, idx int, script []byte, stack [][]byte, scriptCode []byte) ([][]byte, error) {
 	var exec []bool // IF/ELSE branch states
 	executing := func() bool {
 		for _, e := range exec {
@@ -238,7 +252,10 @@ func run(tx *Tx, idx int, script []byte, stack [][]byte, scriptCode []byte) ([][
 			if len(sig) > 1 {
 				ht := uint32(sig[len(sig)-1])
 				der := sig[:len(sig)-1]
-				if ht != SigHashAll {
+				if ht != v.c.SigHashType() {
+					if v.c.ForkID {
+						return nil, errors.New("only SIGHASH_ALL|FORKID signatures are valid here")
+					}
 					return nil, errors.New("only SIGHASH_ALL signatures are made here")
 				}
 				if !lowS(der) {
@@ -247,7 +264,7 @@ func run(tx *Tx, idx int, script []byte, stack [][]byte, scriptCode []byte) ([][
 				if len(pub) != 33 || (pub[0] != 2 && pub[0] != 3) {
 					return nil, errors.New("public key is not compressed")
 				}
-				ok = verifySig(pub, der, tx.SigHash(idx, scriptCode, ht))
+				ok = verifySig(pub, der, v.c.sigHashFor(tx, idx, scriptCode, v.amount, ht))
 			}
 			if !ok && len(sig) > 0 {
 				return nil, errors.New("signature does not verify") // NULLFAIL

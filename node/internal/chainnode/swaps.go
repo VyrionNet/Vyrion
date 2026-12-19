@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -199,8 +200,24 @@ func BackendFor(c *altcoin.Chain, network, api, token string) (altcoin.Backend, 
 	n := c.Net(network)
 	api = strings.TrimSpace(api)
 	switch {
-	case api == "" || api == "blockcypher":
+	case strings.HasPrefix(api, "electrum:"): // electrum:host:port,host:port (TLS)
+		var servers []string
+		for _, h := range strings.Split(strings.TrimPrefix(api, "electrum:"), ",") {
+			if h = strings.TrimSpace(h); h != "" {
+				servers = append(servers, h)
+			}
+		}
+		if len(servers) == 0 {
+			return nil, n, fmt.Errorf("%sapi: electrum:host:port[,host:port...]", strings.ToLower(c.Ticker))
+		}
+		return &altcoin.Electrum{Servers: servers, Net: n}, n, nil
+	case api == "" && c.CypherPath == "" && len(c.Electrum) > 0: // Bitcoin Cash: public Electrum servers
 		if network != "main" {
+			return nil, n, nil
+		}
+		return &altcoin.Electrum{Servers: c.Electrum, Net: n}, n, nil
+	case api == "" || api == "blockcypher":
+		if network != "main" || c.CypherPath == "" {
 			return nil, n, nil
 		}
 		return altcoin.NewBlockCypherFor(c, token), n, nil
@@ -209,7 +226,31 @@ func BackendFor(c *altcoin.Chain, network, api, token string) (altcoin.Backend, 
 	case strings.HasPrefix(api, "blockbook:"):
 		return &altcoin.Blockbook{Base: strings.TrimRight(strings.TrimPrefix(api, "blockbook:"), "/")}, n, nil
 	}
-	return nil, n, fmt.Errorf("%sapi: use blockcypher or a Blockbook server URL (https://...)", strings.ToLower(c.Ticker))
+	return nil, n, fmt.Errorf("%sapi: use blockcypher, electrum:host:port or a Blockbook server URL (https://...)", strings.ToLower(c.Ticker))
+}
+
+// XRPLFor picks the XRP Ledger servers from the setting xrpapi: "" (the
+// public servers, mainnet only) or a comma-separated list of JSON-RPC URLs.
+func XRPLFor(network, api string) (*altcoin.XRPL, *altcoin.Net, error) {
+	n := altcoin.XRP.Net(network)
+	var servers []string
+	for _, u := range strings.Split(api, ",") {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			continue
+		}
+		if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+			return nil, n, errors.New("xrpapi: comma-separated server URLs (https://...)")
+		}
+		servers = append(servers, u)
+	}
+	if len(servers) == 0 {
+		if network != "main" {
+			return nil, n, nil
+		}
+		servers = altcoin.XRP.RPC
+	}
+	return &altcoin.XRPL{Servers: servers}, n, nil
 }
 
 // ---- views and RPCs -----------------------------------------------------------
@@ -313,7 +354,7 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		addr, c, pend, err := s.Swaps.CoinInfo(a)
 		ch := a.Chain
 		out := map[string]any{"coin": ch.Ticker, "name": ch.Name, "address": addr, "balance": altcoin.Format(c), "pending": altcoin.Format(pend),
-			"service": a.Backend.Name(), "min_swap": altcoin.Format(ch.MinSwap), "max_swap": altcoin.Format(ch.MaxSwap),
+			"service": a.Service(), "decimals": coinDecimals(ch), "min_swap": altcoin.Format(ch.MinSwap), "max_swap": altcoin.Format(ch.MaxSwap),
 			"fee_reserve": altcoin.Format(ch.FeeReserve), "tx_explorer": ch.TxExplorer}
 		if err != nil {
 			out["error"] = err.Error()
@@ -321,6 +362,21 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		return out
 	}
 	send := func(a *swap.Alt, p []json.RawMessage, i int) (any, error) {
+		var tag *uint32
+		if len(p) > i+2 { // XRP destination tag
+			ts, err := str(p, i+2, "destination tag")
+			if err != nil {
+				return nil, err
+			}
+			if ts = strings.TrimSpace(ts); ts != "" {
+				v, err := strconv.ParseUint(ts, 10, 32)
+				if err != nil {
+					return nil, rpc.ParamError{Msg: "destination tag: a whole number"}
+				}
+				t := uint32(v)
+				tag = &t
+			}
+		}
 		to, err := str(p, i, a.Chain.Name+" address")
 		if err != nil {
 			return nil, err
@@ -333,7 +389,7 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		if err != nil {
 			return nil, rpc.ParamError{Msg: "amount: " + err.Error()}
 		}
-		id, fee, err := s.Swaps.SendCoin(a, strings.TrimSpace(to), k)
+		id, fee, err := s.Swaps.SendCoinTag(a, strings.TrimSpace(to), k, tag)
 		if err != nil {
 			return nil, err
 		}
@@ -346,7 +402,7 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		}
 		return s.Swaps.Alt(t)
 	}
-	add("coininfo", "coininfo ( \"coin\" )\nThis wallet's coins for atomic swaps (DOGE, LTC, DASH): address, confirmed and pending balance, swap limits. Each coin's key comes from the wallet seed, so the wallet backup covers them. Without a coin: all of them.", func(p []json.RawMessage) (any, error) {
+	add("coininfo", "coininfo ( \"coin\" )\nThis wallet's coins for atomic swaps (DOGE, LTC, DASH, BCH, XRP): address, confirmed and pending balance (XRP: what is free above the account reserve), swap limits. Each coin's key comes from the wallet seed, so the wallet backup covers them. Without a coin: all of them.", func(p []json.RawMessage) (any, error) {
 		if err := s.swapReady(W); err != nil {
 			return nil, err
 		}
@@ -363,7 +419,7 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		}
 		return out, nil
 	})
-	add("coinsend", "coinsend \"coin\" \"address\" amount\nSend DOGE, LTC or DASH from this wallet's balance of that coin (the network fee is added). Litecoin can pay ltc1 addresses too.", func(p []json.RawMessage) (any, error) {
+	add("coinsend", "coinsend \"coin\" \"address\" amount ( destination_tag )\nSend DOGE, LTC, DASH, BCH or XRP from this wallet's balance of that coin (the network fee is added). Litecoin can pay ltc1 addresses, Bitcoin Cash CashAddr or legacy addresses. For XRP, give the destination tag an exchange asks for.", func(p []json.RawMessage) (any, error) {
 		if err := s.swapReady(W); err != nil {
 			return nil, err
 		}
@@ -393,7 +449,7 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		}
 		return send(a, p, 0)
 	})
-	add("swapoffer", "swapoffer \"sell_vyrn|buy_vyrn\" vyrn_amount coin_amount ( \"coin\" )\nMake an atomic swap offer against DOGE (default), LTC or DASH: sell_vyrn gives VYRN for the coin, buy_vyrn gives the coin for VYRN (sell_doge, sell_ltc and sell_dash also work). Returns an offer code to send to the other person (valid 1 hour).", func(p []json.RawMessage) (any, error) {
+	add("swapoffer", "swapoffer \"sell_vyrn|buy_vyrn\" vyrn_amount coin_amount ( \"coin\" )\nMake an atomic swap offer against DOGE (default), LTC, DASH, BCH or XRP: sell_vyrn gives VYRN for the coin, buy_vyrn gives the coin for VYRN (sell_doge, sell_ltc, sell_dash, sell_bch and sell_xrp also work). Returns an offer code to send to the other person (valid 1 hour).", func(p []json.RawMessage) (any, error) {
 		if err := s.swapReady(W); err != nil {
 			return nil, err
 		}
@@ -527,4 +583,11 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		}
 		return map[string]any{"cancelled": id, "time": time.Now().Unix()}, nil
 	})
+}
+
+func coinDecimals(c *altcoin.Chain) int {
+	if c.Decimals == 0 {
+		return 8
+	}
+	return c.Decimals
 }

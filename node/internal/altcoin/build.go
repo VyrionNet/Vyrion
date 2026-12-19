@@ -101,13 +101,14 @@ func (c *Chain) BuildPayment(k Key, utxos []UTXO, to Address, amount int64, allo
 		fee = total - amount // small change goes to the fee
 	}
 	own := P2PKHScript(k.PKH())
+	ht := c.SigHashType()
 	for i := range tx.In {
-		d := tx.SigHash(i, own, SigHashAll)
-		sig := append(k.Sign(d), SigHashAll)
+		d := c.sigHashFor(tx, i, own, sel[i].Value, ht)
+		sig := append(k.Sign(d), byte(ht))
 		tx.In[i].Script = pushData(pushData(nil, sig), k.PubKey())
 	}
 	for i := range tx.In {
-		if err := VerifyInput(tx, i, own); err != nil {
+		if err := c.VerifyInput(tx, i, own, sel[i].Value); err != nil {
 			return nil, 0, fmt.Errorf("internal check of the payment failed: %w", err)
 		}
 	}
@@ -142,14 +143,15 @@ func (c *Chain) BuildHTLCSpend(k Key, h HTLC, prev OutPoint, value int64, toPKH 
 		return nil, 0, errors.New("the contract holds too little to pay its network fee")
 	}
 	tx.Out = []TxOut{{Value: value - fee, Script: P2PKHScript(toPKH)}}
-	d := tx.SigHash(0, redeem, SigHashAll)
-	sig := append(k.Sign(d), SigHashAll)
+	ht := c.SigHashType()
+	d := c.sigHashFor(tx, 0, redeem, value, ht)
+	sig := append(k.Sign(d), byte(ht))
 	if claim {
 		tx.In[0].Script = ClaimScriptSig(sig, k.PubKey(), secret, redeem)
 	} else {
 		tx.In[0].Script = RefundScriptSig(sig, k.PubKey(), redeem)
 	}
-	if err := VerifyInput(tx, 0, P2SHScript(redeem)); err != nil {
+	if err := c.VerifyInput(tx, 0, P2SHScript(redeem), value); err != nil {
 		return nil, 0, fmt.Errorf("internal check of the contract spend failed: %w", err)
 	}
 	return tx, fee, nil

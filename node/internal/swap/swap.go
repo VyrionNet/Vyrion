@@ -108,8 +108,20 @@ type Vyrion interface {
 type Alt struct {
 	Chain   *altcoin.Chain
 	Net     *altcoin.Net
-	Backend altcoin.Backend
+	Backend altcoin.Backend // UTXO coins
+	XRPL    *altcoin.XRPL   // XRP (Chain.Ledger)
 	Key     func() (altcoin.Key, error)
+}
+
+// Service names the data service the coin uses.
+func (a *Alt) Service() string {
+	if a.XRPL != nil {
+		return a.XRPL.Name()
+	}
+	if a.Backend != nil {
+		return a.Backend.Name()
+	}
+	return "none"
 }
 
 // Dogecoin is the 0.22.1 name of Alt.
@@ -143,18 +155,19 @@ type Swap struct {
 	VLockID  string `json:"vyrn_lock,omitempty"`  // our own Vyrion lock
 	VOtherID string `json:"vyrn_other,omitempty"` // the other side's Vyrion lock
 	// other coin: our funding of a contract, the other side's, and our spend of one
-	FundRaw    string  `json:"fund_raw,omitempty"`
-	FundTx     string  `json:"fund_tx,omitempty"`
-	OtherFund  string  `json:"other_fund,omitempty"` // txid:vout of the contract we spend
-	OtherValue int64   `json:"other_value,omitempty"`
-	SpendRaw   string  `json:"spend_raw,omitempty"`
-	SpendTx    string  `json:"spend_tx,omitempty"`
-	Secret     string  `json:"secret,omitempty"` // learned from the other side's claim (taker)
-	LastError  string  `json:"last_error,omitempty"`
-	NextDoge   int64   `json:"-"`
-	Events     []Event `json:"events"`
-	OfferCode  string  `json:"offer_code,omitempty"`
-	AcceptCode string  `json:"accept_code,omitempty"`
+	FundRaw    string    `json:"fund_raw,omitempty"`
+	FundTx     string    `json:"fund_tx,omitempty"`
+	OtherFund  string    `json:"other_fund,omitempty"` // txid:vout of the contract we spend (XRP: owner:sequence:0)
+	OtherValue int64     `json:"other_value,omitempty"`
+	SpendRaw   string    `json:"spend_raw,omitempty"`
+	SpendTx    string    `json:"spend_tx,omitempty"`
+	XSpend     *xrpSpend `json:"xrp_spend,omitempty"` // XRP: what SpendRaw is, to sign it again if it expires
+	Secret     string    `json:"secret,omitempty"`    // learned from the other side's claim (taker)
+	LastError  string    `json:"last_error,omitempty"`
+	NextDoge   int64     `json:"-"`
+	Events     []Event   `json:"events"`
+	OfferCode  string    `json:"offer_code,omitempty"`
+	AcceptCode string    `json:"accept_code,omitempty"`
 }
 
 func (s *Swap) hash() [32]byte {
@@ -437,6 +450,9 @@ func (e *Engine) checkAmounts(c *altcoin.Chain, vyrn uint64, dg int64) error {
 	if mx := e.v.MaxLock(); vyrn > mx {
 		return fmt.Errorf("the largest swap is %s VYRN (setting lockmaxamount); split bigger trades", e.v.Format(mx))
 	}
+	if err := c.CheckAmount(dg); err != nil {
+		return err
+	}
 	if dg < c.MinSwap {
 		return fmt.Errorf("the smallest swap is %s %s (%s network fees)", altcoin.Format(c.MinSwap), c.Ticker, c.Name)
 	}
@@ -466,6 +482,9 @@ func (e *Engine) dogeBalance(a *Alt) (int64, error) {
 }
 
 func (e *Engine) needDoge(a *Alt, amount int64) error {
+	if a.Chain.Ledger {
+		return e.xrpNeed(a, amount)
+	}
 	bal, err := e.dogeBalance(a)
 	if err != nil {
 		return fmt.Errorf("could not check your %s balance: %v", a.Chain.Name, err)
@@ -517,6 +536,11 @@ func (e *Engine) NewOfferCoin(coin, dir string, vyrn uint64, dg int64) (*Swap, e
 	if dir == DirSellVyrn {
 		if err := e.needVyrn(vyrn); err != nil {
 			return nil, err
+		}
+		if a.Chain.Ledger { // the maker receives XRP: an escrow needs an existing account
+			if err := e.xrpCanReceive(a); err != nil {
+				return nil, err
+			}
 		}
 	} else if err := e.needDoge(a, dg); err != nil {
 		return nil, err
@@ -610,8 +634,15 @@ func (e *Engine) Accept(code string) (*Swap, error) {
 		if err := e.needDoge(a, s.Doge); err != nil {
 			return nil, err
 		}
-	} else if err := e.needVyrn(s.Vyrn); err != nil {
-		return nil, err
+	} else {
+		if err := e.needVyrn(s.Vyrn); err != nil {
+			return nil, err
+		}
+		if a.Chain.Ledger { // the taker receives XRP: an escrow needs an existing account
+			if err := e.xrpCanReceive(a); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if s.TakerV, err = e.v.Address(); err != nil {
 		return nil, err
@@ -803,12 +834,19 @@ func (e *Engine) contract(s *Swap) (altcoin.HTLC, string, error) {
 	} else { // taker funds, maker claims, short deadline
 		h.ClaimPKH, h.RefundPKH, h.LockTime = md.Hash, td.Hash, uint32(s.respExpiry())
 	}
+	if e.isXRP(s) { // no script address: an escrow from the funder to the receiver
+		f, r, _ := e.xrpParties(s)
+		return h, "escrow " + f + " → " + r, nil
+	}
 	return h, e.alt(s).Net.ScriptAddress(h.Script()), nil
 }
 
 // fundContract pays the swap's coins into its contract (once: the signed
 // transaction is stored first and re-broadcast if needed).
 func (e *Engine) fundContract(s *Swap) error {
+	if e.isXRP(s) {
+		return e.xrpFund(s)
+	}
 	_, addr, err := e.contract(s)
 	if err != nil {
 		return err
@@ -852,6 +890,35 @@ func (e *Engine) fundContract(s *Swap) error {
 	return nil
 }
 
+// txConfs: confirmations of one of the swap's other-coin transactions.
+func (e *Engine) txConfs(s *Swap, id string) (int, error) {
+	if e.isXRP(s) {
+		return e.xrpConfs(s, id)
+	}
+	_, confs, err := e.alt(s).Backend.RawTx(id)
+	return confs, err
+}
+
+// resendFund sends our stored funding again (XRP: signed again if it expired).
+func (e *Engine) resendFund(s *Swap) {
+	if e.isXRP(s) {
+		_ = e.xrpFund(s)
+		return
+	}
+	raw, _ := hex.DecodeString(s.FundRaw)
+	_, _ = e.alt(s).Backend.Broadcast(raw)
+}
+
+// resendSpend sends our stored claim/refund again (XRP: signed again if it expired).
+func (e *Engine) resendSpend(s *Swap) error {
+	if e.isXRP(s) {
+		return e.xrpRespend(s)
+	}
+	raw, _ := hex.DecodeString(s.SpendRaw)
+	_, err := e.alt(s).Backend.Broadcast(raw)
+	return err
+}
+
 func alreadyKnown(err error) bool {
 	m := strings.ToLower(err.Error())
 	return strings.Contains(m, "already") || strings.Contains(m, "known")
@@ -859,6 +926,9 @@ func alreadyKnown(err error) bool {
 
 // findContractFunding finds the contract's funding output with enough coins.
 func (e *Engine) findContractFunding(s *Swap) (altcoin.UTXO, bool, error) {
+	if e.isXRP(s) {
+		return e.xrpFind(s)
+	}
 	_, addr, err := e.contract(s)
 	if err != nil {
 		return altcoin.UTXO{}, false, err
@@ -878,6 +948,9 @@ func (e *Engine) findContractFunding(s *Swap) (altcoin.UTXO, bool, error) {
 
 // spendContract claims (with the secret) or refunds the contract to our key.
 func (e *Engine) spendContract(s *Swap, claim bool, secret [32]byte) error {
+	if e.isXRP(s) {
+		return e.xrpSpendTx(s, claim, secret)
+	}
 	if s.SpendRaw == "" {
 		h, _, err := e.contract(s)
 		if err != nil {
@@ -920,6 +993,9 @@ func (e *Engine) spendContract(s *Swap, claim bool, secret [32]byte) error {
 
 // contractSpendSecret looks for a spend of the contract and the secret in it.
 func (e *Engine) contractSpendSecret(s *Swap) (secret [32]byte, spendTx string, found bool, err error) {
+	if e.isXRP(s) {
+		return e.xrpSecret(s)
+	}
 	_, addr, err := e.contract(s)
 	if err != nil {
 		return secret, "", false, err
@@ -1030,8 +1106,7 @@ func (e *Engine) stepMaker(s *Swap, now int64) error {
 			// keep our funding broadcast until it is seen
 			if e.dogeDue(s) {
 				if _, ok, _ := e.ownFundingSeen(s); !ok {
-					raw, _ := hex.DecodeString(s.FundRaw)
-					e.alt(s).Backend.Broadcast(raw)
+					e.resendFund(s)
 				}
 				s.NextDoge = 0
 			}
@@ -1085,7 +1160,7 @@ func (e *Engine) stepMaker(s *Swap, now int64) error {
 		if !e.dogeDue(s) {
 			return nil
 		}
-		_, confs, err := e.alt(s).Backend.RawTx(s.SpendTx)
+		confs, err := e.txConfs(s, s.SpendTx)
 		if err != nil {
 			if altcoin.IsNotFound(err) {
 				if now > s.respExpiry()+int64(e.T.RefundGrace/time.Second) {
@@ -1096,8 +1171,7 @@ func (e *Engine) stepMaker(s *Swap, now int64) error {
 						return nil
 					}
 				}
-				raw, _ := hex.DecodeString(s.SpendRaw)
-				_, err = e.alt(s).Backend.Broadcast(raw)
+				err = e.resendSpend(s)
 			}
 			return err
 		}
@@ -1120,7 +1194,7 @@ func (e *Engine) otherCoin(s *Swap) string {
 }
 
 func (e *Engine) ownFundingSeen(s *Swap) (int, bool, error) {
-	_, confs, err := e.alt(s).Backend.RawTx(s.FundTx)
+	confs, err := e.txConfs(s, s.FundTx)
 	if err != nil {
 		return 0, false, err
 	}
@@ -1224,7 +1298,7 @@ func (e *Engine) refundOwn(s *Swap, now int64) error {
 		s.OtherFund, s.OtherValue = fmt.Sprintf("%s:%d", u.TxID, u.Vout), u.Value
 	}
 	if s.SpendRaw != "" {
-		_, confs, err := e.alt(s).Backend.RawTx(s.SpendTx)
+		confs, err := e.txConfs(s, s.SpendTx)
 		if err == nil && confs > 0 {
 			e.finish(s, "refunded", fmt.Sprintf("Refunded: your %s %s are back (less network fees).", altcoin.Format(s.Doge), s.Ticker()))
 			return nil
@@ -1310,7 +1384,7 @@ func (e *Engine) stepTaker(s *Swap, now int64) error {
 			if found {
 				secret, got = sec, true
 			} else if spend != "" && spend == s.SpendTx {
-				_, confs, err := e.alt(s).Backend.RawTx(spend)
+				confs, err := e.txConfs(s, spend)
 				if err == nil && confs > 0 {
 					e.finish(s, "refunded", fmt.Sprintf("Refunded: your %s %s are back (less network fees).", altcoin.Format(s.Doge), s.Ticker()))
 				}
@@ -1330,8 +1404,7 @@ func (e *Engine) stepTaker(s *Swap, now int64) error {
 				return e.spendContract(s, false, [32]byte{})
 			} else if s.FundRaw != "" {
 				if _, ok, _ := e.ownFundingSeen(s); !ok {
-					raw, _ := hex.DecodeString(s.FundRaw)
-					e.alt(s).Backend.Broadcast(raw)
+					e.resendFund(s)
 				}
 			}
 		}
@@ -1385,11 +1458,10 @@ func (e *Engine) stepTaker(s *Swap, now int64) error {
 		if !e.dogeDue(s) {
 			return nil
 		}
-		_, confs, err := e.alt(s).Backend.RawTx(s.SpendTx)
+		confs, err := e.txConfs(s, s.SpendTx)
 		if err != nil {
 			if altcoin.IsNotFound(err) {
-				raw, _ := hex.DecodeString(s.SpendRaw)
-				_, err = e.alt(s).Backend.Broadcast(raw)
+				err = e.resendSpend(s)
 			}
 			return err
 		}
@@ -1505,6 +1577,9 @@ func (e *Engine) DogeInfo() (addr string, confirmed, pending int64, err error) {
 
 // CoinInfo is the wallet's address and balance on coin a.
 func (e *Engine) CoinInfo(a *Alt) (addr string, confirmed, pending int64, err error) {
+	if a.Chain.Ledger {
+		return e.xrpInfo(a)
+	}
 	k, err := a.Key()
 	if err != nil {
 		return "", 0, 0, err
@@ -1535,6 +1610,17 @@ func (e *Engine) SendDoge(to string, amount int64) (string, int64, error) {
 
 // SendCoin pays amount of coin a from the wallet to an address.
 func (e *Engine) SendCoin(ac *Alt, to string, amount int64) (string, int64, error) {
+	return e.SendCoinTag(ac, to, amount, nil)
+}
+
+// SendCoinTag is SendCoin with an XRP destination tag (ignored by other coins).
+func (e *Engine) SendCoinTag(ac *Alt, to string, amount int64, tag *uint32) (string, int64, error) {
+	if ac.Chain.Ledger {
+		return e.xrpSend(ac, to, amount, tag)
+	}
+	if tag != nil {
+		return "", 0, errors.New("destination tags are only for XRP")
+	}
 	c := ac.Chain
 	a, err := ac.Net.Decode(to)
 	if err != nil {

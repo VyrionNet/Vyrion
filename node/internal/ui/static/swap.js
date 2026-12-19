@@ -5,12 +5,12 @@
 'use strict';
 
 const SW = { flow: null, timer: null, open: new Set(), coin: 'DOGE', coins: [] };
-const SW_NAMES = { DOGE: 'Dogecoin', LTC: 'Litecoin', DASH: 'Dash', VYRN: 'Vyrion' };
-const SW_EG = { DOGE: ['100', '250'], LTC: ['100', '0.8'], DASH: ['100', '2.5'] };
+const SW_NAMES = { DOGE: 'Dogecoin', LTC: 'Litecoin', DASH: 'Dash', BCH: 'Bitcoin Cash', XRP: 'XRP', VYRN: 'Vyrion' };
+const SW_EG = { DOGE: ['100', '250'], LTC: ['100', '0.8'], DASH: ['100', '2.5'], BCH: ['100', '0.3'], XRP: ['100', '40'] };
 try { const c = localStorage.getItem('vyrion.swapcoin'); if (SW_NAMES[c] && c !== 'VYRN') SW.coin = c; } catch (e) { /* storage off */ }
 
 function swCoin(c) {
-  const k = { VYRN: 'v', DOGE: 'd', LTC: 'l', DASH: 's' }[c] || 'd';
+  const k = { VYRN: 'v', DOGE: 'd', LTC: 'l', DASH: 's', BCH: 'b', XRP: 'x' }[c] || 'd';
   return `<b class="swc ${k}">${esc(c)}</b>`;
 }
 function swWhen(unix) { if (!unix) return '—'; const d = new Date(unix * 1000); return d.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }); }
@@ -28,7 +28,7 @@ views.swap = async () => {
   try { SW.coins = await api('coininfo'); } catch (e) { err = e.message; SW.coins = []; }
   if (SW.coins.length && !swInfo(SW.coin)) SW.coin = SW.coins[0].coin;
   view.innerHTML = `
-    <h1>Atomic Swap <span class="pill">VYRN ⇄ DOGE · LTC · DASH</span></h1>
+    <h1>Atomic Swap <span class="pill">VYRN ⇄ DOGE · LTC · DASH · BCH · XRP</span></h1>
     <p class="sub">Trade directly with another person. No exchange holds your coins: both sides lock their coins on their own chains, and either both trades go through or both sides get their coins back automatically.</p>
     ${err ? `<div class="card swarn"><b>Swaps are not available right now.</b> ${esc(err)}</div>` : ''}
     ${S.wallet && S.wallet.locked ? '<div class="card swarn"><b>Unlock your wallet.</b> Swaps need it unlocked to lock, claim and refund, and the wallet should stay open until a swap finishes.</div>' : ''}
@@ -72,6 +72,7 @@ function coinsCard() {
         <span class="mono swbal">${esc(c.balance)} ${esc(c.coin)}${Number(c.pending) ? ` <span class="pill warn">+${esc(c.pending)} pending</span>` : ''}</span></div>
       <div class="swrow-a"><span class="addr small">${esc(c.address || '—')}</span>
         ${c.address ? `<button class="btn small" data-act="copy" data-text="${esc(c.address)}" type="button">Copy</button><button class="btn small" data-act="coinSend" data-coin="${esc(c.coin)}" type="button">Send</button>` : ''}</div>
+      ${c.coin === 'XRP' && !c.error ? '<div class="small dim">Shown: what is free above the XRP Ledger\'s account reserve.</div>' : ''}
       ${c.error ? `<div class="small" style="color:var(--amber)">${esc(c.error)}</div>` : ''}
     </div>`).join('')}
     <p class="small dim" style="margin-bottom:0">Data from ${esc([...new Set(SW.coins.map((c) => c.service))].join(', '))}.</p>`;
@@ -128,7 +129,7 @@ function swDetails(s) {
     ['Swap id', s.id], ['Your role', s.role === 'maker' ? 'You made the offer (you lock first)' : 'You accepted the offer (you lock second)'],
     ['Price', `${Number(s.price_per_vyrn ?? s.price_doge_per_vyrn).toPrecision(6)} ${c} per VYRN`],
     ['Offer maker locks until', s.maker_lock_expires && swWhen(s.maker_lock_expires)], ['Taker locks until', s.taker_lock_expires && swWhen(s.taker_lock_expires)],
-    [`${n} contract`, s.contract || s.doge_contract], ['Your VYRN lock', s.vyrn_lock], ['Their VYRN lock', s.vyrn_other_lock],
+    [c === 'XRP' ? 'XRP escrow' : `${n} contract`, s.contract || s.doge_contract], ['Your VYRN lock', s.vyrn_lock], ['Their VYRN lock', s.vyrn_other_lock],
     [`${c} lock transaction`, s.coin_fund_tx || s.doge_fund_tx], [`${c} claim / refund`, s.coin_spend_tx || s.doge_spend_tx],
   ].filter((r) => r[1]);
   return `<div class="kv small" style="margin-top:10px">${rows.map((r) => `<span class="muted">${esc(r[0])}</span><span class="${/lock$|contract|transaction|refund|id$/i.test(r[0]) ? 'addr' : ''}">${esc(r[1])}</span>`).join('')}</div>
@@ -149,7 +150,8 @@ function renderFlow() {
       <div class="grid cols-2"><div><label for="swV">VYRN ${f.kind === 'sell' ? 'you give' : 'you get'}</label><input id="swV" type="text" inputmode="decimal" placeholder="e.g. ${SW_EG[c][0]}"></div>
       <div><label for="swD">${esc(c)} ${f.kind === 'sell' ? 'you get' : 'you give'}</label><input id="swD" type="text" inputmode="decimal" placeholder="e.g. ${SW_EG[c][1]}"></div></div>
       <p class="small muted" id="swPrice">${hint}</p>
-      ${f.kind === 'buy' ? `<p class="small muted">Your ${esc(c)} balance: <b class="mono">${esc(info.balance || '0')} ${esc(c)}</b>, plus about ${esc(info.fee_reserve || '')} ${esc(c)} is kept for network fees.</p>` : ''}
+      ${f.kind === 'buy' ? `<p class="small muted">Your ${esc(c)} balance: <b class="mono">${esc(info.balance || '0')} ${esc(c)}</b>${c === 'XRP' ? ' free above the account reserve; an open escrow holds another 0.2 XRP until it ends.' : `, plus about ${esc(info.fee_reserve || '')} ${esc(c)} is kept for network fees.`}</p>` : ''}
+      ${c === 'XRP' && f.kind === 'sell' && info.error ? `<p class="small" style="color:var(--amber)">${esc(info.error)}</p>` : ''}
       <p class="small muted">You give ${swCoin(give)} and get ${swCoin(get)}. As the offer maker you lock first; your coins come back automatically after 26 hours if the other person does not go through.</p>
       <div class="row end" style="gap:8px"><button class="btn" data-act="swClose" type="button">Cancel</button><button class="btn primary" data-act="swMake" type="button">Create offer</button></div></div>`;
     const upd = () => {
@@ -170,12 +172,13 @@ function renderFlow() {
 
 function previewHTML(p, code) {
   const c = p.coin || 'DOGE', n = p.coin_name || SW_NAMES[c];
-  const conf = p.get_coin === 'VYRN' ? `${p.vyrn_confirmations} Vyrion` : `${p.coin_confirmations ?? p.doge_confirmations} ${n}`;
+  const conf = p.get_coin === 'VYRN' ? `${p.vyrn_confirmations} Vyrion` : (c === 'XRP' ? 'one validated XRP Ledger' : `${p.coin_confirmations ?? p.doge_confirmations} ${n}`);
   return `<div class="swpreview">
     <div class="swbig">${swCoin(p.give_coin)} You give <b class="mono">${esc(p.you_give)}</b><br>${swCoin(p.get_coin)} You get <b class="mono">${esc(p.you_get)}</b></div>
     <p class="small muted">Price ${esc(Number(p.price_per_vyrn ?? p.price_doge_per_vyrn).toPrecision(6))} ${esc(c)} per VYRN. Offer valid until ${swWhen(p.offer_expires)}.</p>
     <ul class="small">
-      <li>The other person locks their ${esc(p.get_coin)} first. Your wallet waits for ${esc(conf)} confirmations before it locks your ${esc(p.give_coin)}.</li>
+      <li>The other person locks their ${esc(p.get_coin)} first. Your wallet waits for ${esc(conf)} ${c === 'XRP' && p.get_coin === 'XRP' ? 'confirmation' : 'confirmations'} before it locks your ${esc(p.give_coin)}.</li>
+      ${c === 'XRP' ? '<li>XRP is locked in an XRP Ledger escrow. Your XRP address must be activated (hold at least the 1 XRP account reserve), and an open escrow holds 0.2 XRP until it ends.</li>' : ''}
       <li>If they do not lock within 6 hours, nothing happens and nothing of yours is locked.</li>
       <li>Once yours are locked, they come back automatically after 12 hours if the other person does not claim.</li>
       <li>Keep this wallet open and unlocked until the swap shows <i>Done</i> (usually well under an hour).</li>
@@ -238,19 +241,22 @@ acts.swCancel = async (el) => {
 };
 acts.coinSend = (btn) => {
   const c = btn.dataset.coin, info = swInfo(c) || {}, n = SW_NAMES[c];
-  const ph = { DOGE: 'D…', LTC: 'L…, M… or ltc1…', DASH: 'X…' }[c];
+  const ph = { DOGE: 'D…', LTC: 'L…, M… or ltc1…', DASH: 'X…', BCH: 'bitcoincash:q…', XRP: 'r…' }[c];
   modal(`Send ${c}`, `<p class="small muted" style="margin-top:0">From this wallet's ${esc(n)} balance: <b class="mono">${esc(info.balance || '0')} ${esc(c)}</b>. The network fee is added.</p>
     <label for="csTo">To ${esc(n)} address</label><input id="csTo" type="text" placeholder="${esc(ph)}" spellcheck="false" autocomplete="off">
     <label for="csAmt">Amount (${esc(c)})</label><input id="csAmt" type="text" inputmode="decimal" placeholder="0">
+    ${c === 'XRP' ? '<label for="csTag">Destination tag <span class="dim">(only if the exchange or wallet gave you one)</span></label><input id="csTag" type="text" inputmode="numeric" placeholder="e.g. 123456">' : ''}
     <div class="row end" style="margin-top:16px"><button class="btn" id="csC" type="button">Cancel</button><button class="btn primary" id="csS" type="button">Send ${esc(c)}</button></div>`, (b) => {
     $('#csC', b).onclick = closeModal;
     $('#csS', b).onclick = async () => {
       const to = $('#csTo', b).value.trim(), a = $('#csAmt', b).value.trim();
+      const tag = c === 'XRP' ? $('#csTag', b).value.trim() : '';
       if (!to || !a) return toast('Enter an address and an amount', true);
+      if (tag && !/^\d{1,10}$/.test(tag)) return toast('A destination tag is a whole number', true);
       closeModal();
-      if (!(await confirmBox(`Send ${c}`, `<p>Send <b class="mono">${esc(a)} ${esc(c)}</b> to</p><p class="addr">${esc(to)}</p><p class="small muted">${esc(n)} payments cannot be undone. The network fee is added.</p>`, 'Send'))) return;
+      if (!(await confirmBox(`Send ${c}`, `<p>Send <b class="mono">${esc(a)} ${esc(c)}</b> to</p><p class="addr">${esc(to)}</p>${tag ? `<p>Destination tag <b class="mono">${esc(tag)}</b></p>` : ''}<p class="small muted">${esc(n)} payments cannot be undone. The network fee is added.</p>`, 'Send'))) return;
       try {
-        const r = await api('coinsend', c, to, a);
+        const r = tag ? await api('coinsend', c, to, a, tag) : await api('coinsend', c, to, a);
         toast(`Sent (network fee ${r.fee} ${c})`);
         try { SW.coins = await api('coininfo'); $('#swCoins').innerHTML = coinsCard(); } catch (e) { /* keep old */ }
       } catch (e) { fail(e); }

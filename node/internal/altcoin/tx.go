@@ -41,6 +41,7 @@ const (
 	SequenceFinal  = 0xffffffff
 	SequenceLocked = 0xfffffffe // lets nLockTime apply (refunds)
 	SigHashAll     = 1
+	SigHashForkID  = 0x40 // Bitcoin Cash replay protection
 )
 
 func writeVarInt(w *bytes.Buffer, n uint64) {
@@ -293,4 +294,74 @@ func (t *Tx) SigHash(idx int, scriptCode []byte, hashType uint32) [32]byte {
 	var ht [4]byte
 	binary.LittleEndian.PutUint32(ht[:], hashType)
 	return DoubleSHA256(append(b, ht[:]...))
+}
+
+// SigHashForkID is Bitcoin Cash's signature hash (replay-protected, BIP143
+// layout; Bitcoin Cash Node script/interpreter.cpp SignatureHash with
+// SCRIPT_ENABLE_SIGHASH_FORKID): it commits to the amount of the coin being
+// spent. hashType must have the fork bit (0x40). SIGHASH_UTXOS (0x20) is not
+// used here and is only serialized as part of the type.
+func (t *Tx) SigHashForkID(idx int, scriptCode []byte, amount int64, hashType uint32) [32]byte {
+	base := hashType & 0x1f
+	anyone := hashType&0x80 != 0
+	var hashPrevouts, hashSequence, hashOutputs [32]byte
+	if !anyone {
+		var w bytes.Buffer
+		for _, in := range t.In {
+			w.Write(in.Prev.Hash[:])
+			binary.Write(&w, binary.LittleEndian, in.Prev.Index)
+		}
+		hashPrevouts = DoubleSHA256(w.Bytes())
+	}
+	if !anyone && base != 2 && base != 3 {
+		var w bytes.Buffer
+		for _, in := range t.In {
+			binary.Write(&w, binary.LittleEndian, in.Sequence)
+		}
+		hashSequence = DoubleSHA256(w.Bytes())
+	}
+	writeOut := func(w *bytes.Buffer, o TxOut) {
+		binary.Write(w, binary.LittleEndian, o.Value)
+		writeVarBytes(w, o.Script)
+	}
+	if base != 2 && base != 3 {
+		var w bytes.Buffer
+		for _, o := range t.Out {
+			writeOut(&w, o)
+		}
+		hashOutputs = DoubleSHA256(w.Bytes())
+	} else if base == 3 && idx < len(t.Out) {
+		var w bytes.Buffer
+		writeOut(&w, t.Out[idx])
+		hashOutputs = DoubleSHA256(w.Bytes())
+	}
+	var w bytes.Buffer
+	binary.Write(&w, binary.LittleEndian, t.Version)
+	w.Write(hashPrevouts[:])
+	w.Write(hashSequence[:])
+	w.Write(t.In[idx].Prev.Hash[:])
+	binary.Write(&w, binary.LittleEndian, t.In[idx].Prev.Index)
+	writeVarBytes(&w, scriptCode)
+	binary.Write(&w, binary.LittleEndian, amount)
+	binary.Write(&w, binary.LittleEndian, t.In[idx].Sequence)
+	w.Write(hashOutputs[:])
+	binary.Write(&w, binary.LittleEndian, t.LockTime)
+	binary.Write(&w, binary.LittleEndian, hashType)
+	return DoubleSHA256(w.Bytes())
+}
+
+// sigHashFor is the hash a signature on chain c commits to.
+func (c *Chain) sigHashFor(t *Tx, idx int, scriptCode []byte, amount int64, hashType uint32) [32]byte {
+	if c != nil && c.ForkID && hashType&SigHashForkID != 0 {
+		return t.SigHashForkID(idx, scriptCode, amount, hashType)
+	}
+	return t.SigHash(idx, scriptCode, hashType)
+}
+
+// SigHashType the wallet signs with on chain c.
+func (c *Chain) SigHashType() uint32 {
+	if c != nil && c.ForkID {
+		return SigHashAll | SigHashForkID
+	}
+	return SigHashAll
 }

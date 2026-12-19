@@ -7,7 +7,7 @@
     powershell -ExecutionPolicy Bypass -File install.ps1 -Role miner -Principal xxxxx-... -ExternalUrl http://1.2.3.4:9737 -Quiet
 
   What it does
-    1. Copies vyriond.exe, vyriond-bg.exe, vyrion-cli.exe to %LOCALAPPDATA%\Vyrion\bin
+    1. Copies vyriond.exe, vyriond-bg.exe, vyrion-cli.exe (and vyrion-gpuminer.exe) to %LOCALAPPDATA%\Vyrion\bin
     2. Creates %APPDATA%\Vyrion\vyrion.conf (asks for role, principal, peers)
     3. Locks the data folder to your user account (it holds your node key)
     4. Adds the bin folder to your PATH and creates helper commands
@@ -100,6 +100,9 @@ New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 Copy-Item $fg  (Join-Path $binDir 'vyriond.exe') -Force
 Copy-Item $bg  (Join-Path $binDir 'vyriond-bg.exe') -Force
 Copy-Item $cli (Join-Path $binDir 'vyrion-cli.exe') -Force
+# The standalone GPU miner for rigs and pools (optional: older zips lack it).
+$gpm = Find-Bin 'vyrion-gpuminer.exe'
+if ($gpm) { Copy-Item $gpm (Join-Path $binDir 'vyrion-gpuminer.exe') -Force }
 $ver = & (Join-Path $binDir 'vyriond.exe') -version
 Say "Installed $ver to $binDir" 'Green'
 

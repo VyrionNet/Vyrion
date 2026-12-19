@@ -1,4 +1,4 @@
-VERSION ?= 0.22.3
+VERSION ?= 0.22.4
 LDFLAGS := -s -w
 RELFLAGS := -X main.BuildKind=release -X github.com/vyrion-network/vyrion-node/internal/node.Version=$(VERSION)
 PLATFORMS := linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64
@@ -17,6 +17,7 @@ e2e:
 
 # Reproducible release binaries + SHA256SUMS. (Linux vyriond links glibc
 # dynamically so the GPU miner can load OpenCL; everything else is static.)
+# The standalone GPU miner (vyrion-gpuminer) ships for Linux and Windows.
 release: clean
 	@for p in $(PLATFORMS); do \
 		os=$${p%/*}; arch=$${p#*/}; ext=; [ $$os = windows ] && ext=.exe; \
@@ -25,6 +26,9 @@ release: clean
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS) $(RELFLAGS)" -o $$out/vyriond$$ext ./cmd/vyriond || exit 1; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS) $(RELFLAGS)" -o $$out/vyrion-cli$$ext ./cmd/vyrion-cli || exit 1; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o $$out/vyrion-release$$ext ./cmd/vyrion-release || exit 1; \
+		if [ $$os = linux ] || [ $$os = windows ]; then \
+			CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o $$out/vyrion-gpuminer$$ext ./cmd/vyrion-gpuminer || exit 1; \
+		fi; \
 		cp contrib/vyrion.conf.example contrib/THIRD_PARTY_NOTICES.txt LICENSE ../CHANGELOG.md $$out/; \
 		if [ $$os = linux ]; then cp contrib/systemd/vyriond.service $$out/; fi; \
 		if [ $$os = windows ]; then \

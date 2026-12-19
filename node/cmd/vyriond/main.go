@@ -936,6 +936,7 @@ func startSwaps(cfg *config.Config, params *blockchain.Params, svc *chainnode.Se
 		{altcoin.DOGE, cfg.DogeAPI, cfg.DogeAPIToken},
 		{altcoin.LTC, cfg.LtcAPI, tok(cfg.LtcAPIToken)},
 		{altcoin.DASH, cfg.DashAPI, tok(cfg.DashAPIToken)},
+		{altcoin.BCH, cfg.BchAPI, ""},
 	}
 	var alts []*swap.Alt
 	for _, st := range settings {
@@ -952,6 +953,12 @@ func startSwaps(cfg *config.Config, params *blockchain.Params, svc *chainnode.Se
 			key = func() (altcoin.Key, error) { return svc.Wallet.DogeKey(0) }
 		}
 		alts = append(alts, &swap.Alt{Chain: c, Net: net, Backend: be, Key: key})
+	}
+	if x, net, err := chainnode.XRPLFor(params.Name, cfg.XrpAPI); err != nil {
+		return err
+	} else if x != nil {
+		alts = append(alts, &swap.Alt{Chain: altcoin.XRP, Net: net, XRPL: x,
+			Key: func() (altcoin.Key, error) { return svc.Wallet.AltKey(altcoin.XRP.KeyTag, 0) }})
 	}
 	dir := filepath.Join(cfg.DataDir, "swaps")
 	if params.Name != "main" {

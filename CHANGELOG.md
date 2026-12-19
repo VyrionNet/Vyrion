@@ -7,7 +7,50 @@ chain rules. Every release is signed with the Vyrion release key and checked
 by the wallet before it installs (see [docs/RELEASING.md](docs/RELEASING.md)).
 Mainnet launched on 24 November 2026.
 
-## 0.22.3: optional
+## 0.22.4: optional
+
+**Atomic swaps with Bitcoin Cash and XRP**
+- Wallet → Atomic Swap now also trades VYRN against **Bitcoin Cash (BCH)**
+  and **XRP**, next to DOGE, LTC and DASH, with the same two codes.
+- **Bitcoin Cash:**
+  - CashAddr addresses (`bitcoincash:q…`).
+  - Signatures use SIGHASH_FORKID, checked against all 1,000 of Bitcoin Cash
+    Node's signature-hash vectors.
+  - Data comes from Electron Cash's public Electrum servers. Certificates
+    must be valid, or set `bchapi=`.
+  - Swaps from 0.01 to 5,000 BCH; 6 / 10 / 15 confirmations by size.
+- **XRP:**
+  - The lock is an XRP Ledger escrow with the same hash as the VYRN lock.
+    Claiming publishes the secret; after the deadline the payer cancels it
+    and gets the XRP back.
+  - Validated ledgers are final, so there is one confirmation to wait for.
+  - Your XRP address must be activated (the ledger's account reserve,
+    1 XRP as of 2024) before it can receive XRP in a swap, and each open
+    escrow holds 0.2 XRP. The wallet reads both from the ledger and explains
+    them.
+  - Sending XRP takes an optional destination tag.
+  - Data comes from the public XRP Ledger servers, or set `xrpapi=`.
+  - Swaps from 10 to 1,000,000 XRP, with up to 6 decimals.
+- Both people need 0.22.4 for BCH and XRP swaps. Older wallets refuse those
+  codes instead of misreading them.
+- New simulators for the end-to-end test: Bitcoin Cash in `contrib/fakedoge`
+  and an XRP Ledger in `contrib/fakexrpl`.
+- `docs/SWAP.md` now says exactly what a coin's data service is trusted for.
+  A dishonest service working with the other person could fake *their*
+  lock, so for large swaps where they lock first, use your own server.
+
+**The standalone GPU miner comes with the download**
+- `vyrion-gpuminer` (from 0.18.2) was never packaged, so the pool page's
+  command did not work on a normal install. The Windows and Linux downloads
+  now include it.
+  - The Windows installer puts it next to `vyrion-cli.exe` in
+    `%LOCALAPPDATA%\Vyrion\bin`.
+  - In-wallet updates install it too, from the update after this one.
+    Updates run on the previous version's updater, which 0.22.3 and older
+    lack.
+- Windows README and pool page: how to run it against the pool.
+
+## 0.22.3: optional (15 Dec 2026)
 
 **Atomic swaps with Litecoin and Dash**
 - Wallet → Atomic Swap now trades VYRN against **Litecoin (LTC)** and

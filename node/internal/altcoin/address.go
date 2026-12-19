@@ -21,6 +21,9 @@ type Net struct {
 	Script    byte   // P2SH address version
 	ScriptAlt byte   // older P2SH version still accepted (Litecoin "3..."), 0 = none
 	HRP       string // bech32 prefix for segwit addresses (send only), "" = none
+	CashAddr  string // CashAddr prefix (Bitcoin Cash): addresses are shown in that form
+	Alphabet  string // base58 alphabet ("" = Bitcoin's; XRP has its own)
+	NoScript  bool   // the chain has no script addresses (XRP accounts)
 	Starts    string // what its addresses start with (for messages)
 	Chain     *Chain
 }
@@ -30,20 +33,22 @@ var Mainnet, Testnet *Net
 
 const b58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
-func base58Encode(b []byte) string {
+func base58Encode(b []byte) string { return base58EncodeA(b58, b) }
+
+func base58EncodeA(alpha string, b []byte) string {
 	x := new(big.Int).SetBytes(b)
 	r := new(big.Int)
 	base := big.NewInt(58)
 	var out []byte
 	for x.Sign() > 0 {
 		x.DivMod(x, base, r)
-		out = append(out, b58[r.Int64()])
+		out = append(out, alpha[r.Int64()])
 	}
 	for _, c := range b {
 		if c != 0 {
 			break
 		}
-		out = append(out, '1')
+		out = append(out, alpha[0])
 	}
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
@@ -51,11 +56,13 @@ func base58Encode(b []byte) string {
 	return string(out)
 }
 
-func base58Decode(s string) ([]byte, error) {
+func base58Decode(s string) ([]byte, error) { return base58DecodeA(b58, s) }
+
+func base58DecodeA(alpha, s string) ([]byte, error) {
 	x := new(big.Int)
 	base := big.NewInt(58)
 	for _, c := range []byte(s) {
-		i := bytes.IndexByte([]byte(b58), c)
+		i := bytes.IndexByte([]byte(alpha), c)
 		if i < 0 {
 			return nil, errors.New("invalid base58 character")
 		}
@@ -64,7 +71,7 @@ func base58Decode(s string) ([]byte, error) {
 	}
 	out := x.Bytes()
 	for _, c := range []byte(s) {
-		if c != '1' {
+		if c != alpha[0] {
 			break
 		}
 		out = append([]byte{0}, out...)
@@ -72,14 +79,18 @@ func base58Decode(s string) ([]byte, error) {
 	return out, nil
 }
 
-func checkEncode(version byte, payload []byte) string {
+func checkEncode(version byte, payload []byte) string { return checkEncodeA(b58, version, payload) }
+
+func checkEncodeA(alpha string, version byte, payload []byte) string {
 	b := append([]byte{version}, payload...)
 	sum := DoubleSHA256(b)
-	return base58Encode(append(b, sum[:4]...))
+	return base58EncodeA(alpha, append(b, sum[:4]...))
 }
 
-func checkDecode(s string) (byte, []byte, error) {
-	b, err := base58Decode(s)
+func checkDecode(s string) (byte, []byte, error) { return checkDecodeA(b58, s) }
+
+func checkDecodeA(alpha, s string) (byte, []byte, error) {
+	b, err := base58DecodeA(alpha, s)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -111,11 +122,28 @@ func (n *Net) Encode(a Address) string {
 	if a.Witness {
 		return encodeSegwit(n.HRP, a.WitVer, a.Program)
 	}
+	if n.CashAddr != "" {
+		typ := byte(0)
+		if a.Script {
+			typ = 1
+		}
+		return cashEncode(n.CashAddr, typ, a.Hash[:])
+	}
 	v := n.PubKey
 	if a.Script {
 		v = n.Script
 	}
+	if n.Alphabet != "" {
+		return checkEncodeA(n.Alphabet, v, a.Hash[:])
+	}
 	return checkEncode(v, a.Hash[:])
+}
+
+func (n *Net) alpha() string {
+	if n.Alphabet != "" {
+		return n.Alphabet
+	}
+	return b58
 }
 
 func (n *Net) wrong() error {
@@ -132,6 +160,19 @@ func (n *Net) wrong() error {
 // Decode parses an address of this network.
 func (n *Net) Decode(s string) (Address, error) {
 	s = strings.TrimSpace(s)
+	if n.CashAddr != "" && (strings.Contains(s, ":") || (len(s) >= 42 && strings.ContainsAny(strings.ToLower(s[:1]), "qpzr"))) {
+		typ, h, err := cashDecode(n.CashAddr, s)
+		if err != nil {
+			if strings.Contains(err.Error(), "checksum") {
+				return Address{}, err
+			}
+			return Address{}, fmt.Errorf("%v (%s)", n.wrong(), err)
+		}
+		var a Address
+		copy(a.Hash[:], h)
+		a.Script = typ == 1 || typ == 3
+		return a, nil
+	}
 	if n.HRP != "" && strings.HasPrefix(strings.ToLower(s), n.HRP+"mweb1") {
 		return Address{}, errors.New("MWEB (private) addresses are not supported: use a normal address")
 	}
@@ -142,7 +183,10 @@ func (n *Net) Decode(s string) (Address, error) {
 		}
 		return Address{Witness: true, WitVer: ver, Program: prog}, nil
 	}
-	v, p, err := checkDecode(s)
+	if n.NoScript && strings.HasPrefix(s, "X") && len(s) > 40 {
+		return Address{}, errors.New("X-addresses are not supported: use the r... address and enter the destination tag separately")
+	}
+	v, p, err := checkDecodeA(n.alpha(), s)
 	if err != nil {
 		if strings.Contains(err.Error(), "checksum") {
 			return Address{}, err
@@ -156,7 +200,7 @@ func (n *Net) Decode(s string) (Address, error) {
 	copy(a.Hash[:], p)
 	switch {
 	case v == n.PubKey:
-	case v == n.Script || (n.ScriptAlt != 0 && v == n.ScriptAlt):
+	case !n.NoScript && (v == n.Script || (n.ScriptAlt != 0 && v == n.ScriptAlt)):
 		a.Script = true
 	default:
 		return Address{}, n.wrong()

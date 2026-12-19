@@ -117,6 +117,8 @@ type Config struct {
 	LtcAPIToken   string
 	DashAPI       string
 	DashAPIToken  string
+	BchAPI        string  // electrum:host:port,... or a Blockbook URL; default: public Electrum servers
+	XrpAPI        string  // XRP Ledger JSON-RPC server URLs; default: public servers
 	SwapTimeScale float64 // regtest only: divide swap deadlines (tests)
 
 	explicit map[string]bool
@@ -382,6 +384,10 @@ func (c *Config) Set(k, v string) error {
 		c.DashAPI = v
 	case "dashapitoken":
 		c.DashAPIToken = v
+	case "bchapi":
+		c.BchAPI = v
+	case "xrpapi":
+		c.XrpAPI = v
 	case "swaptimescale":
 		c.SwapTimeScale, err = strconv.ParseFloat(v, 64)
 	case "lockmaxamount":

@@ -50,6 +50,11 @@ MINING (Scrypt proof of work, like Litecoin and Dogecoin)
     cgminer --scrypt -o stratum+tcp://<this-pc-ip>:3333 -u <your address>.gpu1 -p x
     minerd -a scrypt -o stratum+tcp://<this-pc-ip>:3333 -u <your address> -p x
   (gminer does not support Scrypt, so it cannot mine Vyrion.)
+  Pool or another PC, without running a node: vyrion-gpuminer.exe (installed
+  next to vyrion-cli.exe in %LOCALAPPDATA%\Vyrion\bin). In a Command Prompt:
+    cd %LOCALAPPDATA%\Vyrion\bin
+    vyrion-gpuminer -o stratum+tcp://vyrionnet.com:3334 -u <your address>.rig1 -p x
+  Add -i balanced on a PC you also use; -list shows the cards it found.
   A block comes every minute; mining rewards can be spent after 100 blocks (~1h40m).
 
 EVERYDAY COMMANDS (open a new Command Prompt or PowerShell after installing)

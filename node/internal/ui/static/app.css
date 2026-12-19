@@ -357,3 +357,6 @@ body.ex-on{overflow:hidden}
 .swrow{padding:10px 0;border-top:1px solid var(--line)}.swrow:first-of-type{border-top:0}
 .swrow-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.swbal{margin-left:auto}
 .swrow-a{display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap}.swrow-a .addr{flex:1 1 220px;min-width:0;word-break:break-all}
+
+/* swaps: Bitcoin Cash and XRP (0.22.4) */
+.swc.b{color:#3BD9A6;background:rgba(10,193,142,.13)}.swc.x{color:#E8ECF4;background:rgba(232,236,244,.1)}

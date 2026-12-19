@@ -467,6 +467,9 @@ func (u *Updater) Install(ctx context.Context) (err error) {
 	if runtime.GOOS == "windows" {
 		names = append(names, "vyriond-bg.exe")
 	}
+	// optional: the standalone GPU miner (Linux and Windows archives from
+	// 0.22.4); installed next to the node when the archive has it
+	names = append(names, "vyrion-gpuminer"+ext)
 	found := map[string]string{}
 	_ = filepath.Walk(stage, func(p string, fi os.FileInfo, err error) error {
 		if err == nil && !fi.IsDir() {
