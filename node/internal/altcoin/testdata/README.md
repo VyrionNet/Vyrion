@@ -12,3 +12,4 @@ types (github.com/stellar/go xdr, keypair, network at aab2ea4, Apache-2.0)
 by xlm_escrow_gen.go.txt, to cross-check stellar.go's encoder. The SDK test
 vectors quoted in stellar_test.go come from the same SDK's txnbuild and
 strkey tests (Apache-2.0).
+- `evm_ethers.json`: EIP-1559 transactions and accounts signed by ethers.js (MIT, github.com/ethers-io/ethers.js), for the Base signing tests.

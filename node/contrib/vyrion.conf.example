@@ -74,6 +74,14 @@ rpcport=9736
 # (the VPS installer sets up Caddy for this).
 #explorer=1
 #explorerbind=127.0.0.1:8080
+# The swap offer board and its page /swap (buy VYRN with USDC or ETH from a
+# Base wallet). Needs Base set up (basecontract below). It holds no coins.
+#swapboard=1
+# Also send buyers' VYRN claims from this node's wallet (unlocked) if a
+# seller's wallet does not; anyone may send a claim, the VYRN only go to the buyer.
+#swapboardclaim=1
+# The app id Base.dev gives the /swap page (adds its base:app_id meta tag).
+#basedevappid=
 
 # ---- Model ----------------------------------------------------------------------
 # llama.cpp server running the network model, e.g.:
@@ -132,6 +140,15 @@ paytxfee=0
 # Stellar (XLM): public Horizon servers by default; comma-separated Horizon
 # URLs for others (e.g. your own Horizon).
 #xlmapi=https://horizon.stellar.org
+# Base (USDC and ETH): public Base RPC servers by default; comma-separated
+# JSON-RPC URLs for others. basecontract is the Vyrion swap contract on
+# Base (the wallet checks its code byte for byte); Base swaps stay off on
+# mainnet without a contract (0.23.0 carries the deployed one).
+#baseapi=https://mainnet.base.org
+#basecontract=0x...
+# The swap offer board this wallet publishes sell offers to (default
+# https://vyrionnet.com on mainnet; off for none).
+#swapboardurl=https://vyrionnet.com
 
 # Shared mining pool (PPLNS) on its own Stratum port, next to solo Stratum.
 # Blocks pay the pool, which pays miners from poolminpayout VYRN after

@@ -42,7 +42,10 @@ const (
 	xrpMaxPages     = 500 // account history pages (200 each) to search for a claim
 )
 
-func (e *Engine) isXRP(s *Swap) bool { return e.alt(s).Chain.Ledger && !e.alt(s).Chain.Stellar }
+func (e *Engine) isXRP(s *Swap) bool {
+	c := e.alt(s).Chain
+	return c.Ledger && !c.Stellar && !c.EVM
+}
 
 func (e *Engine) xrpl(s *Swap) (*altcoin.XRPL, error) {
 	a := e.alt(s)

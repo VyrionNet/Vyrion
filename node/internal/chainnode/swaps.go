@@ -276,6 +276,53 @@ func HorizonFor(network, api string) (*altcoin.Horizon, *altcoin.Net, error) {
 	return &altcoin.Horizon{Servers: servers}, n, nil
 }
 
+// BaseFor sets up Base (USDC and ETH) from the settings baseapi (RPC URLs,
+// default the public servers), basecontract (the swap contract, default
+// the deployed one) and baseusdc (tests only). Both coins share the RPC
+// connection, the contract and the address. Without a contract address
+// Base swaps are off (nil, nil).
+func BaseFor(network, api, contract, usdc string) (usdcConf, ethConf *swap.BaseConf, err error) {
+	n := altcoin.ETH.Net(network)
+	var servers []string
+	for _, u := range strings.Split(api, ",") {
+		if u = strings.TrimSpace(u); u == "" {
+			continue
+		}
+		if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+			return nil, nil, errors.New("baseapi: comma-separated RPC server URLs (https://...)")
+		}
+		servers = append(servers, u)
+	}
+	if len(servers) == 0 {
+		servers = n.RPC
+	}
+	if contract == "" {
+		contract = n.HTLC
+	}
+	if contract == "" {
+		return nil, nil, nil
+	}
+	htlc, err := altcoin.ParseEVMAddress(contract)
+	if err != nil {
+		return nil, nil, fmt.Errorf("basecontract: %v", err)
+	}
+	tokenStr := altcoin.USDC.Net(network).Token
+	if usdc != "" {
+		if network == "main" {
+			return nil, nil, errors.New("baseusdc is for test networks only")
+		}
+		tokenStr = usdc
+	}
+	token, err := altcoin.ParseEVMAddress(tokenStr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("baseusdc: %v", err)
+	}
+	rpc := &altcoin.BaseRPC{Servers: servers}
+	usdcConf = &swap.BaseConf{RPC: rpc, ChainID: n.ChainID, HTLC: htlc, Token: token, USDC: token}
+	ethConf = &swap.BaseConf{RPC: rpc, ChainID: n.ChainID, HTLC: htlc, USDC: token}
+	return usdcConf, ethConf, nil
+}
+
 // ---- views and RPCs -----------------------------------------------------------
 
 var swapStages = []string{"Agree", "Maker locks", "Taker locks", "Claims", "Done"}
@@ -328,6 +375,9 @@ func (s *Service) swapView(sw *swap.Swap) map[string]any {
 	} else if ml, tl, tb := s.Swaps.Deadlines(sw); ml > 0 {
 		v["maker_lock_expires"], v["taker_lock_expires"], v["taker_locks_by"] = ml, tl, tb
 	}
+	if sw.Board != "" {
+		v["board_take"], v["board_offer"], v["board_reported"], v["board_vyrn_sent"] = sw.Board, sw.BoardOffer, sw.BoardSent, sw.BoardDelivered
+	}
 	if sw.OfferCode != "" && sw.State == "offered" {
 		v["offer_code"] = sw.OfferCode
 	}
@@ -351,7 +401,7 @@ func (s *Service) swapReady(W func() *wallet.Wallet) error {
 		return errors.New("swaps run in the main wallet: switch to it")
 	}
 	if len(s.Swaps.Alts()) == 0 {
-		return errors.New("no coin data service is set for this network (settings dogeapi, ltcapi, dashapi, bchapi, xrpapi, xlmapi)")
+		return errors.New("no coin data service is set for this network (settings dogeapi, ltcapi, dashapi, bchapi, xrpapi, xlmapi, baseapi)")
 	}
 	if !s.P.LockActiveAt(s.Chain.Height() + 1) {
 		return fmt.Errorf("swaps start with hash locks at block %d", s.P.LockHeight)
@@ -586,6 +636,63 @@ func (s *Service) walletSwapMethods(add func(name, help string, fn func(p []json
 		}
 		return s.swapView(sw), nil
 	})
+	add("boardpublish", "boardpublish \"USDC|ETH\" price vyrn_min vyrn_max ( max_open hours )\nSell VYRN on the swap offer board (vyrionnet.com/swap): buyers on Base pay USDC or ETH at price (coin per VYRN), each taking from vyrn_min up to what is left of vyrn_max, at most max_open (default 3) at once, for hours (default 72). Keep this wallet running and unlocked: it checks each buyer, locks the VYRN for them, claims their payment and sends them the VYRN, all by itself.", func(p []json.RawMessage) (any, error) {
+		if err := s.swapReady(W); err != nil {
+			return nil, err
+		}
+		var args [4]string
+		names := []string{"coin", "price", "vyrn_min", "vyrn_max"}
+		for i := range args {
+			v, err := str(p, i, names[i])
+			if err != nil {
+				return nil, err
+			}
+			args[i] = strings.TrimSpace(v)
+		}
+		maxOpen, hours := 3, 72
+		if len(p) > 4 {
+			n, err := rpc.Int(p, 4, 3)
+			if err != nil || n < 1 || n > 20 {
+				return nil, rpc.ParamError{Msg: "max_open is 1 to 20"}
+			}
+			maxOpen = int(n)
+		}
+		if len(p) > 5 {
+			n, err := rpc.Int(p, 5, 72)
+			if err != nil || n < 1 || n > 24*30 {
+				return nil, rpc.ParamError{Msg: "hours is 1 to 720"}
+			}
+			hours = int(n)
+		}
+		pub, err := s.Swaps.PublishOffer(args[0], args[1], args[2], args[3], maxOpen, hours)
+		if err != nil {
+			return nil, err
+		}
+		return boardOfferView(*pub), nil
+	})
+	add("boardoffers", "boardoffers\nThis wallet's offers on the swap offer board.", func(p []json.RawMessage) (any, error) {
+		if s.Swaps == nil {
+			return []any{}, nil
+		}
+		out := []map[string]any{}
+		for _, pub := range s.Swaps.PublishedOffers() {
+			out = append(out, boardOfferView(pub))
+		}
+		return out, nil
+	})
+	add("boardwithdraw", "boardwithdraw \"offer_id\"\nTake an offer off the swap offer board (purchases already started carry on).", func(p []json.RawMessage) (any, error) {
+		if err := s.swapReady(W); err != nil {
+			return nil, err
+		}
+		id, err := str(p, 0, "offer id")
+		if err != nil {
+			return nil, err
+		}
+		if err := s.Swaps.WithdrawOffer(strings.TrimSpace(id)); err != nil {
+			return nil, err
+		}
+		return map[string]any{"withdrawn": id}, nil
+	})
 	add("swapcancel", "swapcancel \"id\"\nCancel a swap before this wallet has locked anything.", func(p []json.RawMessage) (any, error) {
 		if s.Swaps == nil {
 			return nil, errors.New("no swaps")
@@ -606,4 +713,11 @@ func coinDecimals(c *altcoin.Chain) int {
 		return 8
 	}
 	return c.Decimals
+}
+
+func boardOfferView(p swap.Published) map[string]any {
+	o := p.Offer
+	return map[string]any{"id": p.ID, "coin": o.Coin, "price": o.Price, "vyrn_min": o.VyrnMin, "vyrn_max": o.VyrnMax, "max_open": o.MaxOpen,
+		"maker_vyrn": o.MakerV, "maker_base": o.MakerBase, "expires": o.Expires, "created": p.Created, "withdrawn": p.Withdrawn,
+		"open": !p.Withdrawn && o.Expires > time.Now().Unix()}
 }

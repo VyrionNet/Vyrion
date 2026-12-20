@@ -2,6 +2,7 @@ package altcoin
 
 import (
 	"fmt"
+	"math/big"
 	"strings"
 )
 
@@ -48,6 +49,7 @@ type Chain struct {
 	Electrum    []string // default public Electrum servers ("host:port", TLS) when there is no BlockCypher
 	Ledger      bool     // an account ledger (XRP, Stellar), not UTXOs
 	Stellar     bool     // Stellar: escrow accounts instead of XRP escrows
+	EVM         bool     // Base (ETH, USDC): the VyrionHTLC contract
 	Decimals    int      // decimals the coin has (8, 6 for XRP, 7 for XLM); amounts stay in 8-decimal units
 	RPC         []string // default public JSON-RPC servers (XRP)
 	Horizon     []string // default public Horizon servers (Stellar mainnet)
@@ -152,8 +154,25 @@ var (
 		Horizon:     []string{"https://horizon.stellar.org", "https://horizon.stellar.lobstr.co"},
 		HorizonTest: []string{"https://horizon-testnet.stellar.org"},
 	}
+	// Base (Ethereum layer 2): ETH and USDC share one address and key, so
+	// the ETH there also pays the network fees of USDC swaps.
+	ETH = &Chain{
+		Ticker: "ETH", Name: "Ether on Base", KeyTag: "vyrion base key v1", Ledger: true, EVM: true, Decimals: 18,
+		// units: 8 decimals (1 unit = 10^10 wei)
+		MinSwap: 200_000, MaxSwap: 50 * Coin, MinOutput: 1, // 0.002 – 50 ETH
+		FeeReserve: 50_000, // 0.0005 ETH for network fees
+		ConfSteps:  []Step{{Coin / 2, 10}, {10 * Coin, 60}, {0, 300}},
+		TxExplorer: "https://basescan.org/tx/",
+	}
+	USDC = &Chain{
+		Ticker: "USDC", Name: "USDC on Base", KeyTag: "vyrion base key v1", Ledger: true, EVM: true, Decimals: 6,
+		// units: 8 decimals (1 USDC = 10^6 base units = 10^8 units)
+		MinSwap: 5 * Coin, MaxSwap: 250_000 * Coin, MinOutput: 100,
+		ConfSteps:  []Step{{1_000 * Coin, 10}, {25_000 * Coin, 60}, {0, 300}},
+		TxExplorer: "https://basescan.org/tx/",
+	}
 	// Chains in the order the wallet shows them.
-	Chains = []*Chain{DOGE, LTC, DASH, BCH, XRP, XLM}
+	Chains = []*Chain{DOGE, LTC, DASH, BCH, XRP, XLM, USDC, ETH}
 )
 
 func init() {
@@ -167,6 +186,16 @@ func init() {
 	BCH.Test = &Net{Name: "test", PubKey: 111, Script: 196, CashAddr: "bchtest", Starts: "bchtest:q (or m/n/2 legacy)"}
 	XRP.Main = &Net{Name: "main", PubKey: 0, Alphabet: rippleAlphabet, NoScript: true, Starts: "r"}
 	XRP.Test = &Net{Name: "test", PubKey: 0, Alphabet: rippleAlphabet, NoScript: true, Starts: "r"}
+	// Base mainnet (8453) and Base Sepolia (84532). The swap contract's
+	// address is filled in once it is deployed (or set with basecontract=).
+	baseMain := []string{"https://mainnet.base.org", "https://base-rpc.publicnode.com", "https://base.llamarpc.com"}
+	baseTest := []string{"https://sepolia.base.org", "https://base-sepolia-rpc.publicnode.com"}
+	ETH.Main = &Net{Name: "main", NoScript: true, Starts: "0x", ChainID: 8453, HTLC: BaseHTLCMain, RPC: baseMain}
+	ETH.Test = &Net{Name: "test", NoScript: true, Starts: "0x", ChainID: 84532, HTLC: BaseHTLCTest, RPC: baseTest}
+	USDC.Main = &Net{Name: "main", NoScript: true, Starts: "0x", ChainID: 8453, HTLC: BaseHTLCMain, RPC: baseMain,
+		Token: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"} // Circle's native USDC on Base
+	USDC.Test = &Net{Name: "test", NoScript: true, Starts: "0x", ChainID: 84532, HTLC: BaseHTLCTest, RPC: baseTest,
+		Token: "0x036CbD53842c5426634e7929541eC2318f3dCF7e"} // Circle's test USDC on Base Sepolia
 	XLM.Main = &Net{Name: "main", NoScript: true, Starts: "G", Passphrase: XLMPublicPassphrase}
 	XLM.Test = &Net{Name: "test", NoScript: true, Starts: "G", Passphrase: XLMTestPassphrase}
 	for _, c := range Chains {
@@ -176,7 +205,7 @@ func init() {
 	Mainnet, Testnet = DOGE.Main, DOGE.Test
 }
 
-// Tickers lists the coins, e.g. "DOGE, LTC, DASH, BCH, XRP and XLM".
+// Tickers lists the coins, e.g. "DOGE, LTC, DASH, BCH, XRP, XLM, USDC and ETH".
 func Tickers() string {
 	var t []string
 	for _, c := range Chains {
@@ -202,3 +231,38 @@ func ChainByTicker(t string) *Chain {
 	}
 	return nil
 }
+
+// The deployed VyrionHTLC contracts ("" until deployed: Base swaps are then
+// off unless basecontract= is set). Mainnet: deployed 20 Dec 2026 with
+// Circle's USDC, source verified on Basescan
+// (basescan.org/address/0x81256D06A56906deacF585B43dB0a45B44E65c15#code).
+const (
+	BaseHTLCMain = "0x81256D06A56906deacF585B43dB0a45B44E65c15"
+	BaseHTLCTest = ""
+)
+
+// UnitsPerWei and friends: amounts stay in 8-decimal units.
+var (
+	WeiPerUnit             = big.NewInt(10_000_000_000) // 10^10
+	UnitsPerUSDCBase int64 = 100                        // 1 base unit (10^-6 USDC) = 100 units
+)
+
+// BaseAmount converts swap units to the coin's on-chain amount (wei for
+// ETH, base units for USDC).
+func (c *Chain) BaseAmount(units int64) *big.Int {
+	if c.Token(true) {
+		return big.NewInt(units / UnitsPerUSDCBase)
+	}
+	return new(big.Int).Mul(big.NewInt(units), WeiPerUnit)
+}
+
+// BaseUnits converts an on-chain amount back to swap units (rounded down).
+func (c *Chain) BaseUnits(v *big.Int) int64 {
+	if c.Token(true) {
+		return new(big.Int).Mul(v, big.NewInt(UnitsPerUSDCBase)).Int64()
+	}
+	return new(big.Int).Quo(v, WeiPerUnit).Int64()
+}
+
+// Token reports whether the coin is an ERC-20 token (USDC) rather than ETH.
+func (c *Chain) Token(_ bool) bool { return c.EVM && c.Ticker != "ETH" }

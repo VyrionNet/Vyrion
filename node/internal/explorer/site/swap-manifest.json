@@ -1,0 +1,11 @@
+{
+  "name": "Vyrion Swap",
+  "short_name": "VYRN Swap",
+  "description": "Buy Vyrion (VYRN) with USDC or ETH from your Base wallet. Atomic swaps: no bridge, no custody.",
+  "start_url": "/swap",
+  "scope": "/swap",
+  "display": "standalone",
+  "background_color": "#0B0B15",
+  "theme_color": "#0B0B15",
+  "icons": [{ "src": "/assets/logo.png", "sizes": "256x256", "type": "image/png", "purpose": "any" }]
+}

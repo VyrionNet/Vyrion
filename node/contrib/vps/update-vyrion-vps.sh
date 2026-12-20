@@ -7,6 +7,10 @@
 #   ssh -t root@77.216.203.102 "sed -i 's/\r$//' update-vyrion-vps.sh && sudo bash update-vyrion-vps.sh"
 #
 # Another version: sudo VYRION_VERSION=0.21.2 bash update-vyrion-vps.sh
+# Turn on the swap offer board (vyrionnet.com/swap) once the Base contract is
+# deployed: sudo BASE_CONTRACT=0x... bash update-vyrion-vps.sh
+#   (writes basecontract= and swapboard=1 to vyrion.conf after the new node
+#   is up; optional BASE_APP_ID=... for Base.dev's app id)
 # Before publishing (files copied to /root/vyrion-test): sudo LOCAL=/root/vyrion-test bash update-vyrion-vps.sh
 #
 # Safety:
@@ -18,7 +22,7 @@
 #     version, the old one is put back and started again automatically.
 set -euo pipefail
 
-VYRION_VERSION="${VYRION_VERSION:-0.22.5}"
+VYRION_VERSION="${VYRION_VERSION:-0.23.0}"
 DOMAIN="${DOMAIN:-vyrionnet.com}"
 REPO="${REPO:-https://github.com/VyrionNet/Vyrion/releases/download/v${VYRION_VERSION}}"
 PKG="vyrion-${VYRION_VERSION}-linux-amd64"
@@ -34,6 +38,12 @@ cli() { sudo -u vyrion /usr/local/bin/vyrion-cli -datadir "$DATADIR" "$@"; }
 peers() { cli getnetworkinfo 2>/dev/null | jq -r '.connections // 0' 2>/dev/null || echo 0; }
 
 [ "$(id -u)" = 0 ] || die "run with sudo"
+if [ -n "${BASE_CONTRACT:-}" ]; then
+	[[ "$BASE_CONTRACT" =~ ^0x[0-9a-fA-F]{40}$ ]] || die "BASE_CONTRACT must be a 0x address (40 hex digits)"
+fi
+if [ -n "${BASE_APP_ID:-}" ]; then
+	[[ "$BASE_APP_ID" =~ ^[A-Za-z0-9_-]{1,100}$ ]] || die "BASE_APP_ID: letters, digits, - and _ only"
+fi
 [ -x /usr/local/bin/vyriond ] || die "no Vyrion node installed here: use setup-vyrion-vps.sh for a new server"
 command -v jq >/dev/null 2>&1 || apt-get -y -q install jq >/dev/null
 command -v openssl >/dev/null 2>&1 || apt-get -y -q install openssl >/dev/null
@@ -114,6 +124,28 @@ NOW=$(cli getblockchaininfo)
 RUNNING=$(cli getnetworkinfo 2>/dev/null | jq -r '.version // empty' || true)
 [ "$RUNNING" = "$VYRION_VERSION" ] || rollback "the running node reports version '${RUNNING}', not ${VYRION_VERSION}"
 echo "running: $(/usr/local/bin/vyriond -version)"
+if [ -n "${BASE_CONTRACT:-}" ]; then
+	# only now: older nodes do not know these settings
+	CONF="$DATADIR/vyrion.conf"
+	cp -a "$CONF" "$CONF.before-swapboard"
+	sed -i '/^basecontract=/d;/^swapboard=/d;/^basedevappid=/d' "$CONF"
+	printf '\n# swap offer board at https://%s/swap (Base swap contract)\nbasecontract=%s\nswapboard=1\n' "$DOMAIN" "$BASE_CONTRACT" >> "$CONF"
+	[ -n "${BASE_APP_ID:-}" ] && printf 'basedevappid=%s\n' "$BASE_APP_ID" >> "$CONF"
+	chown vyrion: "$CONF" 2>/dev/null || true
+	systemctl restart vyriond
+	up=0
+	for _ in $(seq 1 60); do
+		if cli getblockchaininfo >/dev/null 2>&1; then up=1; break; fi
+		sleep 2
+	done
+	if [ "$up" != 1 ]; then
+		warn "the node did not start with the swap board settings: putting vyrion.conf back"
+		cp -a "$CONF.before-swapboard" "$CONF"
+		systemctl restart vyriond
+	else
+		echo "swap offer board on (basecontract=$BASE_CONTRACT)"
+	fi
+fi
 
 say "4/4 Checking the network and the explorer"
 for _ in $(seq 1 20); do
@@ -135,6 +167,10 @@ if grep -q '^explorer=1' "$DATADIR/vyrion.conf" 2>/dev/null; then
 	if [ "$ok" = 1 ]; then
 		echo "explorer: OK, serving $V on ${BIND} (https://${DOMAIN})"
 		systemctl is-active --quiet caddy && echo "website: Caddy running" || warn "Caddy is not running: systemctl restart caddy"
+		if grep -q '^swapboard=1' "$DATADIR/vyrion.conf"; then
+			B=$(curl -fs "http://${BIND}/api/v1/board/info" 2>/dev/null | jq -r 'if .enabled then "on, contract \(.contract)" else "off" end' 2>/dev/null || echo "not answering")
+			echo "swap offer board: $B (https://${DOMAIN}/swap)"
+		fi
 	else
 		warn "the explorer is not answering with version $VYRION_VERSION yet - see: journalctl -u vyriond -n 50"
 	fi

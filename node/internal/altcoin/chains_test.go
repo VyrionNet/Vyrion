@@ -152,7 +152,7 @@ func TestChainKeys(t *testing.T) {
 		if ChainByTicker(strings.ToLower(c.Ticker)) != c || ChainByTicker(c.Name) != c {
 			t.Errorf("%s lookup", c.Ticker)
 		}
-		if c.MinSwap < 5*c.MinOutput || c.FeeReserve <= 0 || len(c.ConfSteps) == 0 {
+		if c.MinSwap < 5*c.MinOutput || (c.FeeReserve <= 0 && !c.Token(true)) || len(c.ConfSteps) == 0 { // USDC fees are paid in ETH
 			t.Errorf("%s limits", c.Ticker)
 		}
 	}

@@ -33,3 +33,12 @@ secp256k1 (github.com/decred/dcrd/dcrec/secp256k1/v4, v4.3.0)
 
 The OpenCL scrypt kernel (node/internal/gpuminer/scrypt.cl) is original work
 written for Vyrion; it does not contain code from cgminer or sgminer.
+
+Test data only (in the source tree, not in the programs): the Base/Ethereum
+signing vectors in node/internal/altcoin/testdata/evm_ethers.json come from
+ethers.js (github.com/ethers-io/ethers.js), MIT License, Copyright (c) 2016-2023
+Richard Moore. The Foundry tests in node/contrib/base use forge-std (MIT or
+Apache-2.0), fetched separately into contrib/base/lib and not included here.
+
+The Base swap contract (node/contrib/base/src/VyrionHTLC.sol) is original
+work written for Vyrion (MIT).

@@ -1,18 +1,20 @@
-/* Atomic swaps of VYRN against Dogecoin, Litecoin, Dash, Bitcoin Cash, XRP
-   and Stellar: a guided page.
+/* Atomic swaps of VYRN against Dogecoin, Litecoin, Dash, Bitcoin Cash, XRP,
+   Stellar, and USDC and ETH on Base: a guided page, plus selling on the swap
+   offer board (vyrionnet.com/swap), where Base wallets buy.
    Two copy-paste codes, then the wallets do the rest; everything shown here
    comes from the node (swap*, coininfo, coinsend RPCs). All dynamic text
    goes through esc(). */
 'use strict';
 
 const SW = { flow: null, timer: null, open: new Set(), coin: 'DOGE', coins: [] };
-const SW_NAMES = { DOGE: 'Dogecoin', LTC: 'Litecoin', DASH: 'Dash', BCH: 'Bitcoin Cash', XRP: 'XRP', XLM: 'Stellar', VYRN: 'Vyrion' };
-const SW_EG = { DOGE: ['100', '250'], LTC: ['100', '0.8'], DASH: ['100', '2.5'], BCH: ['100', '0.3'], XRP: ['100', '40'], XLM: ['100', '300'] };
+const SW_NAMES = { DOGE: 'Dogecoin', LTC: 'Litecoin', DASH: 'Dash', BCH: 'Bitcoin Cash', XRP: 'XRP', XLM: 'Stellar', USDC: 'USDC on Base', ETH: 'Ether on Base', VYRN: 'Vyrion' };
+const SW_EG = { DOGE: ['100', '250'], LTC: ['100', '0.8'], DASH: ['100', '2.5'], BCH: ['100', '0.3'], XRP: ['100', '40'], XLM: ['100', '300'], USDC: ['100', '25'], ETH: ['100', '0.01'] };
 try { const c = localStorage.getItem('vyrion.swapcoin'); if (SW_NAMES[c] && c !== 'VYRN') SW.coin = c; } catch (e) { /* storage off */ }
 
 // A coin's round mark: Vyrion's own logo, and for the other coins an
 // original monogram disc in the coin's colour (not their logo artwork).
-const SW_MARK = { DOGE: ['Ð', 'd'], LTC: ['Ł', 'l'], DASH: ['D', 's'], BCH: ['B', 'b'], XRP: ['X', 'x'], XLM: ['S', 'g'] };
+const SW_MARK = { DOGE: ['Ð', 'd'], LTC: ['Ł', 'l'], DASH: ['D', 's'], BCH: ['B', 'b'], XRP: ['X', 'x'], XLM: ['S', 'g'], USDC: ['$', 'u'], ETH: ['Ξ', 'e'] };
+const SW_BASE = (c) => c === 'USDC' || c === 'ETH';
 function swIcon(c, big) {
   const cls = big ? 'swico big' : 'swico';
   if (c === 'VYRN') return `<img class="${cls} v" src="logo.png" alt="" aria-hidden="true">`;
@@ -36,7 +38,7 @@ views.swap = async () => {
   try { SW.coins = await api('coininfo'); } catch (e) { err = e.message; SW.coins = []; }
   if (SW.coins.length && !swInfo(SW.coin)) SW.coin = SW.coins[0].coin;
   view.innerHTML = `
-    <h1>Atomic Swap <span class="pill">VYRN ⇄ DOGE · LTC · DASH · BCH · XRP · XLM</span></h1>
+    <h1>Atomic Swap <span class="pill">VYRN ⇄ DOGE · LTC · DASH · BCH · XRP · XLM · USDC · ETH</span></h1>
     <p class="sub">Trade directly with another person. No exchange holds your coins: both sides lock their coins on their own chains, and either both trades go through or both sides get their coins back automatically.</p>
     ${err ? `<div class="card swarn"><b>Swaps are not available right now.</b> ${esc(err)}</div>` : ''}
     ${S.wallet && S.wallet.locked ? '<div class="card swarn"><b>Unlock your wallet.</b> Swaps need it unlocked to lock, claim and refund, and the wallet should stay open until a swap finishes.</div>' : ''}
@@ -45,6 +47,7 @@ views.swap = async () => {
     </div>
     <div class="swap-acts" id="swActs">${actsHTML()}</div>
     <div id="swFlow"></div>
+    ${SW.coins.some((c) => SW_BASE(c.coin)) ? '<div class="card swbd" id="swBoard"><div class="muted small">Loading the offer board…</div></div>' : ''}
     <div class="grid cols-2" style="margin-top:16px">
       <div class="card" id="swCoins">${coinsCard()}</div>
       <div class="card"><h2>How it works</h2>
@@ -60,6 +63,7 @@ views.swap = async () => {
     <h2 style="margin-top:22px">Your swaps</h2>
     <div id="swList"><div class="muted">Loading…</div></div>`;
   if (SW.flow) renderFlow();
+  bdRefresh();
   await swRefresh();
   SW.timer = setInterval(() => { if (current === 'swap' && !document.hidden) swRefresh(); else if (current !== 'swap') clearInterval(SW.timer); }, 5000);
 };
@@ -82,6 +86,7 @@ function coinsCard() {
         ${c.address ? `<button class="btn small" data-act="copy" data-text="${esc(c.address)}" type="button">Copy</button><button class="btn small" data-act="coinSend" data-coin="${esc(c.coin)}" type="button">Send</button>` : ''}</div>
       ${c.coin === 'XRP' && !c.error ? '<div class="small dim">Shown: what is free above the XRP Ledger\'s account reserve.</div>' : ''}
       ${c.coin === 'XLM' && !c.error ? '<div class="small dim">Shown: what is free above the Stellar minimum balance.</div>' : ''}
+      ${c.coin === 'USDC' && !c.error ? '<div class="small dim">Same Base address as your ETH. Base network fees are paid in ETH: keep a little ETH (about 0.0005) there to move or claim USDC.</div>' : ''}
       ${c.error ? `<div class="small" style="color:var(--amber)">${esc(c.error)}</div>` : ''}
     </div>`).join('')}
     <p class="small dim" style="margin-bottom:0">Data from ${esc([...new Set(SW.coins.map((c) => c.service))].join(', '))}.</p>`;
@@ -106,9 +111,10 @@ function swCard(s) {
     else if (s.state === 'wait_init') next = `They must lock their coins by ${swWhen(s.taker_locks_by)} (in ${swLeft(s.taker_locks_by)}); nothing of yours is locked until then.`;
     else if (ownDeadline) next = `If it does not finish, your ${esc(s.give_coin)} come back after ${swWhen(ownDeadline)} (in ${swLeft(ownDeadline)}).`;
   }
+  if (s.board_take && !s.done && s.state === 'wait_resp') next = `Sold on the offer board. The buyer pays on Base by ${swWhen(s.taker_locks_by)} (in ${swLeft(s.taker_locks_by)}); if they do not, your VYRN come back after ${swWhen(ownDeadline)}.`;
   const open = SW.open.has(s.id);
   return `<div class="card swcard ${s.done ? 'done' : ''}">
-    <div class="row" style="justify-content:space-between"><div class="swtrade">${swIcon(s.give_coin)}<span>You give <b class="mono">${esc(s.you_give)}</b> → you get <b class="mono">${esc(s.you_get)}</b></span>${swIcon(s.get_coin)}</div><div>${outcome}</div></div>
+    <div class="row" style="justify-content:space-between"><div class="swtrade">${swIcon(s.give_coin)}<span>You give <b class="mono">${esc(s.you_give)}</b> → you get <b class="mono">${esc(s.you_get)}</b></span>${swIcon(s.get_coin)}</div><div>${s.board_take ? '<span class="pill">offer board</span> ' : ''}${outcome}</div></div>
     <ol class="swsteps">${steps.map((t, i) => `<li class="${i < s.stage || s.done ? 'on' : i === s.stage ? 'cur' : ''}${s.refunding && i === s.stage ? ' ref' : ''}"><i></i><span>${t}</span></li>`).join('')}</ol>
     <p class="swstatus">${esc(s.status)}</p>
     ${s.last_error && !s.done ? `<p class="small" style="color:var(--amber)">Retrying: ${esc(s.last_error)}</p>` : ''}
@@ -138,7 +144,8 @@ function swDetails(s) {
     ['Swap id', s.id], ['Your role', s.role === 'maker' ? 'You made the offer (you lock first)' : 'You accepted the offer (you lock second)'],
     ['Price', `${Number(s.price_per_vyrn ?? s.price_doge_per_vyrn).toPrecision(6)} ${c} per VYRN`],
     ['Offer maker locks until', s.maker_lock_expires && swWhen(s.maker_lock_expires)], ['Taker locks until', s.taker_lock_expires && swWhen(s.taker_lock_expires)],
-    [c === 'XRP' ? 'XRP escrow' : c === 'XLM' ? 'Stellar escrow account' : `${n} contract`, s.contract || s.doge_contract], ['Your VYRN lock', s.vyrn_lock], ['Their VYRN lock', s.vyrn_other_lock],
+    [c === 'XRP' ? 'XRP escrow' : c === 'XLM' ? 'Stellar escrow account' : SW_BASE(c) ? 'Base swap contract' : `${n} contract`, s.contract || s.doge_contract],
+    ['Offer board purchase', s.board_take], ['Buyer\'s VYRN claim sent', s.board_take ? (s.board_vyrn_sent ? 'yes' : 'not yet') : ''], ['Your VYRN lock', s.vyrn_lock], ['Their VYRN lock', s.vyrn_other_lock],
     [`${c} lock transaction`, s.coin_fund_tx || s.doge_fund_tx], [`${c} claim / refund`, s.coin_spend_tx || s.doge_spend_tx],
   ].filter((r) => r[1]);
   return `<div class="kv small" style="margin-top:10px">${rows.map((r) => `<span class="muted">${esc(r[0])}</span><span class="${/lock$|contract|transaction|refund|id$/i.test(r[0]) ? 'addr' : ''}">${esc(r[1])}</span>`).join('')}</div>
@@ -159,7 +166,8 @@ function renderFlow() {
       <div class="grid cols-2"><div><label for="swV">VYRN ${f.kind === 'sell' ? 'you give' : 'you get'}</label><input id="swV" type="text" inputmode="decimal" placeholder="e.g. ${SW_EG[c][0]}"></div>
       <div><label for="swD">${esc(c)} ${f.kind === 'sell' ? 'you get' : 'you give'}</label><input id="swD" type="text" inputmode="decimal" placeholder="e.g. ${SW_EG[c][1]}"></div></div>
       <p class="small muted" id="swPrice">${hint}</p>
-      ${f.kind === 'buy' ? `<p class="small muted">Your ${esc(c)} balance: <b class="mono">${esc(info.balance || '0')} ${esc(c)}</b>${c === 'XRP' ? ' free above the account reserve; an open escrow holds another 0.2 XRP until it ends.' : c === 'XLM' ? ' free above the minimum balance; the escrow account also holds about 2.5 XLM, which comes back to you when the swap ends.' : `, plus about ${esc(info.fee_reserve || '')} ${esc(c)} is kept for network fees.`}</p>` : ''}
+      ${f.kind === 'buy' ? `<p class="small muted">Your ${esc(c)} balance: <b class="mono">${esc(info.balance || '0')} ${esc(c)}</b>${c === 'XRP' ? ' free above the account reserve; an open escrow holds another 0.2 XRP until it ends.' : c === 'XLM' ? ' free above the minimum balance; the escrow account also holds about 2.5 XLM, which comes back to you when the swap ends.' : c === 'USDC' ? '. Base network fees are paid in ETH: your Base address needs a little ETH too (about 0.0005).' : `, plus about ${esc(info.fee_reserve || '')} ${esc(c)} is kept for network fees.`}</p>` : ''}
+      ${SW_BASE(c) && f.kind === 'sell' ? `<p class="small muted">To claim the ${esc(c)} you are paid, your Base address needs a little ETH for the network fee (about 0.0005 ETH${c === 'ETH' ? '; none needed if you already hold some' : ''}).</p>` : ''}
       ${(c === 'XRP' || c === 'XLM') && f.kind === 'sell' && info.error ? `<p class="small" style="color:var(--amber)">${esc(info.error)}</p>` : ''}
       <p class="small muted">You give ${swCoin(give)} and get ${swCoin(get)}. As the offer maker you lock first; your coins come back automatically after 26 hours if the other person does not go through.</p>
       <div class="row end" style="gap:8px"><button class="btn" data-act="swClose" type="button">Cancel</button><button class="btn primary" data-act="swMake" type="button">Create offer</button></div></div>`;
@@ -189,6 +197,7 @@ function previewHTML(p, code) {
       <li>The other person locks their ${esc(p.get_coin)} first. Your wallet waits for ${esc(conf)} ${(c === 'XRP' || c === 'XLM') && p.get_coin === c ? 'confirmation' : 'confirmations'} before it locks your ${esc(p.give_coin)}.</li>
       ${c === 'XRP' ? '<li>XRP is locked in an XRP Ledger escrow. Your XRP address must be activated (hold at least the 1 XRP account reserve), and an open escrow holds 0.2 XRP until it ends.</li>' : ''}
       ${c === 'XLM' ? '<li>XLM is locked in a Stellar escrow account that only the receiver (with the secret) or, after the deadline, the refund can empty. Your Stellar address must be activated (hold at least the 1 XLM minimum balance) with a little extra for fees. The escrow account\'s reserve (about 2.5 XLM) goes back to whoever locked it.</li>' : ''}
+      ${SW_BASE(c) ? `<li>${esc(c)} is locked in the Vyrion swap contract on Base: it has no owner and cannot be changed; only the receiver (with the secret) or, after the deadline, the refund can release it. Base network fees are paid in ETH, so your Base address needs a little ETH (about 0.0005).</li>` : ''}
       <li>If they do not lock within 6 hours, nothing happens and nothing of yours is locked.</li>
       <li>Once yours are locked, they come back automatically after 12 hours if the other person does not claim.</li>
       <li>Keep this wallet open and unlocked until the swap shows <i>Done</i> (usually well under an hour).</li>
@@ -251,7 +260,7 @@ acts.swCancel = async (el) => {
 };
 acts.coinSend = (btn) => {
   const c = btn.dataset.coin, info = swInfo(c) || {}, n = SW_NAMES[c];
-  const ph = { DOGE: 'D…', LTC: 'L…, M… or ltc1…', DASH: 'X…', BCH: 'bitcoincash:q…', XRP: 'r…', XLM: 'G…' }[c];
+  const ph = { DOGE: 'D…', LTC: 'L…, M… or ltc1…', DASH: 'X…', BCH: 'bitcoincash:q…', XRP: 'r…', XLM: 'G…', USDC: '0x…', ETH: '0x…' }[c];
   modal(`Send ${c}`, `<p class="small muted" style="margin-top:0">From this wallet's ${esc(n)} balance: <b class="mono">${esc(info.balance || '0')} ${esc(c)}</b>. The network fee is added.</p>
     <label for="csTo">To ${esc(n)} address</label><input id="csTo" type="text" placeholder="${esc(ph)}" spellcheck="false" autocomplete="off">
     <label for="csAmt">Amount (${esc(c)})</label><input id="csAmt" type="text" inputmode="decimal" placeholder="0">
@@ -275,4 +284,46 @@ acts.coinSend = (btn) => {
       } catch (e) { fail(e); }
     };
   });
+};
+
+// ---- the swap offer board ------------------------------------------------------
+// Sell VYRN to anyone with a Base wallet (Coinbase Wallet and others) at
+// vyrionnet.com/swap: this wallet checks each buyer, locks the VYRN, claims
+// the payment and sends the VYRN, all by itself while it runs unlocked.
+async function bdRefresh() {
+  const el = $('#swBoard');
+  if (!el) return;
+  let mine = [];
+  try { mine = await api('boardoffers'); } catch (e) { /* older node */ }
+  const base = SW.coins.filter((c) => SW_BASE(c.coin));
+  const eth = swInfo('ETH');
+  el.innerHTML = `<h2>Sell on the offer board <span class="pill">vyrionnet.com/swap</span></h2>
+    <p class="small muted" style="margin-top:0">Post a standing offer: anyone with a Base wallet (Coinbase Wallet, MetaMask, Rabby…) can buy your VYRN with USDC or ETH at your price. Each purchase is an atomic swap: your VYRN are locked for the buyer first and only released when you are paid. Keep this wallet running and unlocked while your offer is up.</p>
+    ${eth && !(Number(eth.balance) > 0) ? '<p class="small" style="color:var(--amber)">Your Base address has no ETH: you need a little (about 0.001 ETH) to claim payments. Send some to your Base address below.</p>' : ''}
+    <div class="grid cols-2">
+      <div><label for="bdCoin">Paid in</label><select id="bdCoin">${base.map((c) => `<option value="${esc(c.coin)}">${esc(c.name)}</option>`).join('')}</select></div>
+      <div><label for="bdPrice">Price per VYRN</label><input id="bdPrice" type="text" inputmode="decimal" placeholder="e.g. 0.25"></div>
+      <div><label for="bdMin">Smallest purchase (VYRN)</label><input id="bdMin" type="text" inputmode="decimal" placeholder="e.g. 20"></div>
+      <div><label for="bdMax">Total for sale (VYRN)</label><input id="bdMax" type="text" inputmode="decimal" placeholder="e.g. 1000"></div>
+      <div><label for="bdOpen">Buyers at once</label><input id="bdOpen" type="number" min="1" max="20" value="3"></div>
+      <div><label for="bdHours">Offer stays up (hours)</label><input id="bdHours" type="number" min="1" max="720" value="72"></div>
+    </div>
+    <p class="small muted" id="bdNote">Each buyer has 30 minutes to pay after your VYRN are locked for them; if they do not, your VYRN come back after 6 hours.</p>
+    <div class="row end"><button class="btn primary" data-act="bdPublish" type="button">Publish offer</button></div>
+    ${mine.length ? `<h3 style="margin-top:14px">Your offers</h3>${mine.slice().reverse().map((o) => `<div class="swbd-row">${swIcon(o.coin)}
+      <span><b class="mono">${esc(o.price)} ${esc(o.coin)}</b> per VYRN · ${esc(o.vyrn_min)}–${esc(o.vyrn_max)} VYRN</span>
+      <span class="small muted">${o.withdrawn ? 'withdrawn' : o.open ? `open until ${swWhen(o.expires)}` : 'ended'}</span>
+      ${o.open ? `<button class="btn small" data-act="bdWithdraw" data-id="${esc(o.id)}" type="button">Withdraw</button>` : ''}</div>`).join('')}` : ''}`;
+}
+acts.bdPublish = async (el) => {
+  const coin = $('#bdCoin').value, price = $('#bdPrice').value.trim(), mn = $('#bdMin').value.trim(), mx = $('#bdMax').value.trim();
+  const open = Number($('#bdOpen').value) || 3, hours = Number($('#bdHours').value) || 72;
+  if (!(Number(price) > 0 && Number(mn) > 0 && Number(mx) > 0)) return toast('Enter the price and amounts', true);
+  if (!(await confirmBox('Publish offer', `<p>Sell up to <b class="mono">${esc(mx)} VYRN</b> at <b class="mono">${esc(price)} ${esc(coin)}</b> per VYRN (from ${esc(mn)} VYRN per buyer) on the public offer board.</p><p class="small muted">Buyers pay first-come; your wallet locks VYRN for each buyer it accepts and claims the payment automatically. Keep this wallet running and unlocked. You can withdraw the offer at any time.</p>`, 'Publish'))) return;
+  el.disabled = true;
+  try { await api('boardpublish', coin, price, mn, mx, open, hours); toast('Your offer is on the board'); await bdRefresh(); } catch (e) { fail(e); } finally { el.disabled = false; }
+};
+acts.bdWithdraw = async (el) => {
+  el.disabled = true;
+  try { await api('boardwithdraw', el.dataset.id); toast('Offer withdrawn'); await bdRefresh(); } catch (e) { fail(e); el.disabled = false; }
 };

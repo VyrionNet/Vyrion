@@ -371,6 +371,12 @@ img.swico{object-fit:cover;background:#0b0b12;padding:0}
 .swico.b{background:linear-gradient(145deg,#4FE3B4,#0AA97A)}
 .swico.x{background:linear-gradient(145deg,#F4F6FA,#B9C0CC)}
 .swico.g{background:linear-gradient(145deg,#7D8BB8,#2E3654);color:#fff}
+.swico.u{background:linear-gradient(145deg,#5AA0F0,#2563C9);color:#fff}
+.swico.e{background:linear-gradient(145deg,#B8C2F5,#6A78D1);color:#fff}
+.swbd{margin-top:16px}
+.swbd .grid{gap:10px}
+.swbd-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:8px 0;border-top:1px solid var(--line,rgba(255,255,255,.08))}
+.swbd-row:first-child{border-top:0}
 .swin{display:inline-flex;align-items:center;gap:5px;vertical-align:middle}.swin b{font:700 12px/1 var(--mono);letter-spacing:.06em}
 .swpick{gap:6px}.swpk{gap:7px;padding:6px 11px 6px 7px}.swpk span{font-size:13px;white-space:nowrap}
 .swi{gap:6px}.swi i{font-style:normal;color:var(--dim)}

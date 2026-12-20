@@ -481,14 +481,16 @@ once and stored, so they can be re-broadcast but never paid twice. The
 official pool: stratum+tcp://vyrionnet.com:3334, page https://vyrionnet.com/pool/.
 Details: [`../docs/POOL.md`](../docs/POOL.md).
 
-## Atomic swaps with Dogecoin, Litecoin, Dash, Bitcoin Cash, XRP and Stellar
+## Atomic swaps with Dogecoin, Litecoin, Dash, Bitcoin Cash, XRP, Stellar and Base
 
 **Wallet → Atomic Swap** trades VYRN for DOGE (0.22.1), LTC or DASH (0.22.3),
-BCH or XRP (0.22.4), or XLM (0.22.5), either way, directly with another
-person. VYRN goes in a hash lock. DOGE, LTC, DASH and BCH go in a standard
+BCH or XRP (0.22.4), XLM (0.22.5), or USDC and ETH on Base (0.23.0), either
+way, directly with another person. VYRN goes in a hash lock. DOGE, LTC, DASH and BCH go in a standard
 CLTV HTLC, XRP in an XRP Ledger escrow with the same hash, and XLM in a
 Stellar escrow account that only the receiver with the secret, or the
-pre-authorized refund after the deadline, can empty. The two people only exchange an
+pre-authorized refund after the deadline, can empty. USDC and ETH go in the
+Vyrion swap contract on Base (`contrib/base`: no owner, no fees, cannot be
+changed). The two people only exchange an
 offer code and an accept code. The wallets lock, wait for confirmations,
 claim and, if someone stops halfway, refund automatically.
 
@@ -497,15 +499,25 @@ key per coin from the recovery phrase. Data comes from:
 - BlockCypher (DOGE, LTC, DASH);
 - public Electrum servers (BCH);
 - the public XRP Ledger servers (XRP);
-- the public Horizon servers (XLM).
+- the public Horizon servers (XLM);
+- public Base RPC servers (USDC, ETH).
 
 Settings for your own servers: `dogeapi`, `ltcapi`, `dashapi`, `bchapi`,
-`xrpapi`, `xlmapi`.
+`xrpapi`, `xlmapi`, `baseapi`.
+
+**Swap offer board (0.23.0):** sell VYRN to anyone with a Base wallet. Post
+an offer from the Swap page (or `boardpublish`); buyers open
+https://vyrionnet.com/swap in Coinbase Wallet, MetaMask or another Base
+wallet, sign, and pay in USDC or ETH. Your wallet locks the VYRN for each
+buyer first, claims the payment and sends the VYRN, all by itself while it
+runs unlocked.
 
 Keep the wallet open and unlocked until a swap shows Done. Details:
 [`../docs/SWAP.md`](../docs/SWAP.md). Tested with
-`go test ./internal/altcoin ./internal/swap` and `contrib/e2e-swap.sh`
-(simulated networks for all five coins).
+`go test ./internal/altcoin ./internal/swap ./internal/board`,
+`contrib/e2e-swap.sh` (simulated networks for the UTXO coins, XRP and
+Stellar) and `contrib/e2e-base.sh` (simulated Base and a real browser on
+/swap).
 
 ## Public explorer and REST API
 

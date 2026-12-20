@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -24,6 +25,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/vyrion-network/vyrion-node/internal/board"
 )
 
 // AllowedMethods are the read-only node calls the explorer may make.
@@ -59,6 +62,11 @@ type Server struct {
 	Assets fs.FS
 	Info   Info
 	Log    *slog.Logger
+	// Board is the swap offer board (nil: none), with its /swap page.
+	Board *board.Board
+	// BaseAppID is the app id Base.dev gives the /swap page (its
+	// base:app_id meta tag), if registered there.
+	BaseAppID string
 
 	once    sync.Once
 	cache   *cache
@@ -301,6 +309,9 @@ func (s *Server) Handler() http.Handler {
 		return map[string]any{"txid": id}, nil
 	}))
 	mux.HandleFunc("POST /api/v1/tx/decode", s.post(false, func(hex string) (any, error) { return s.Call("decoderawtransaction", hex) }))
+	if s.Board != nil {
+		s.Board.Routes(mux, s.heavy.allow, clientIP)
+	}
 	mux.HandleFunc("OPTIONS /api/", func(w http.ResponseWriter, r *http.Request) {
 		cors(w)
 		w.WriteHeader(http.StatusNoContent)
@@ -315,6 +326,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /site.js", s.page("site.js"))
 	mux.HandleFunc("GET /site.css", s.page("site.css"))
 	mux.HandleFunc("GET /site-end.js", s.page("site-end.js"))
+	if s.Board != nil {
+		mux.HandleFunc("GET /swap", s.page("swap.html"))
+		mux.HandleFunc("GET /swap.js", s.page("swap.js"))
+		mux.HandleFunc("GET /swap.css", s.page("swap.css"))
+		mux.HandleFunc("GET /swap-manifest.json", s.page("swap-manifest.json"))
+	}
 	mux.HandleFunc("GET /robots.txt", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, "User-agent: *\nAllow: /\nDisallow: /api/\n")
@@ -633,7 +650,7 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) page(name string) http.HandlerFunc {
-	types := map[string]string{"index.html": "text/html; charset=utf-8", "site.js": "text/javascript; charset=utf-8", "site-end.js": "text/javascript; charset=utf-8", "site.css": "text/css; charset=utf-8"}
+	types := map[string]string{"swap.html": "text/html; charset=utf-8", "swap.js": "text/javascript; charset=utf-8", "swap.css": "text/css; charset=utf-8", "swap-manifest.json": "application/manifest+json", "index.html": "text/html; charset=utf-8", "site.js": "text/javascript; charset=utf-8", "site-end.js": "text/javascript; charset=utf-8", "site.css": "text/css; charset=utf-8"}
 	return func(w http.ResponseWriter, r *http.Request) {
 		b, err := fs.ReadFile(site, "site/"+name)
 		if err != nil {
@@ -643,6 +660,12 @@ func (s *Server) page(name string) http.HandlerFunc {
 		h := w.Header()
 		h.Set("Content-Type", types[name])
 		h.Set("Cache-Control", "public, max-age=120")
+		if name == "swap.html" && s.BaseAppID != "" {
+			b = []byte(strings.Replace(string(b), "<!--base-app-id-->", `<meta name="base:app_id" content="`+html.EscapeString(s.BaseAppID)+`">`, 1))
+		}
+		if name == "swap.html" { // a wallet's in-app browser may show it; it talks only to this site and the wallet
+			h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		}
 		if name == "index.html" {
 			h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; media-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		}

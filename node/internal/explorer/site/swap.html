@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Buy VYRN on Base · Vyrion Swap</title>
+<meta name="description" content="Buy Vyrion (VYRN) with USDC or ETH from your Base wallet. Atomic swaps: no bridge, no custody, no sign-up. Either both sides are paid or both get their coins back.">
+<meta name="theme-color" content="#0B0B15">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Buy VYRN on Base · Vyrion Swap">
+<meta property="og:description" content="Atomic swaps from your Base wallet: USDC or ETH for VYRN. No bridge, no custody.">
+<meta property="og:image" content="/assets/logo.png">
+<link rel="icon" href="/assets/logo.png">
+<link rel="apple-touch-icon" href="/assets/logo.png">
+<link rel="manifest" href="/swap-manifest.json">
+<!--base-app-id-->
+<link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/swap.css">
+</head>
+<body>
+<header class="pub-top">
+  <a class="brand" href="/"><img src="/assets/logo.png" alt="" width="34" height="34"><span>VYRION</span></a>
+  <span id="netBadge" class="badge" hidden></span>
+  <nav class="pub-nav" aria-label="Main">
+    <a href="/">Explorer</a>
+    <a href="/swap" class="active" aria-current="page">Swap</a>
+    <a href="https://github.com/VyrionNet/Vyrion/releases/latest" rel="noopener">Get the wallet</a>
+  </nav>
+</header>
+<main id="view" class="pub-view bs" tabindex="-1">
+  <section class="bs-hero">
+    <h1>Buy VYRN with <span class="bs-c u">USDC</span> or <span class="bs-c e">ETH</span> on Base</h1>
+    <p class="sub">Straight from your Base wallet. Each purchase is an atomic swap: the seller's VYRN are locked for you first, and your payment can only be released by the step that also releases your VYRN. No bridge, no custody, no sign-up.</p>
+  </section>
+  <div id="bsNotice"></div>
+  <section class="card bs-wallet" id="bsWallet"></section>
+  <section id="bsBuy"></section>
+  <section id="bsOffers" class="card"><div class="muted">Loading offers…</div></section>
+  <section class="card bs-how">
+    <h2>How it works</h2>
+    <ol>
+      <li><b>Pick an offer and sign.</b> Your wallet signs a message (no transaction, no fee) naming the amount and your Vyrion address.</li>
+      <li><b>The seller locks your VYRN first,</b> on the Vyrion chain, so that only your address can receive them, with a secret only the seller knows.</li>
+      <li><b>You lock your payment on Base</b> in the Vyrion swap contract, tied to the same secret. The contract has no owner and cannot be changed.</li>
+      <li><b>The seller claims your payment,</b> which publishes the secret on Base; that same secret releases your VYRN to you. This page and the seller's wallet send that claim for you.</li>
+    </ol>
+    <p class="small muted">If the seller never claims, your payment comes back to you after 2 hours (press Refund here, or call refund on the contract). If you do not pay, nothing is taken from you. Base network fees are paid in ETH: keep a little ETH (about 0.0005) in your wallet.</p>
+    <p class="small muted">You need a Vyrion address to receive VYRN: <a href="https://github.com/VyrionNet/Vyrion/releases/latest" rel="noopener">download the Vyrion wallet</a> (Windows, macOS, Linux) and copy your address from Receive. To sell VYRN here, publish an offer from the Swap page of the Vyrion wallet.</p>
+    <p class="small dim" id="bsContract"></p>
+  </section>
+</main>
+<footer class="pub-foot small muted">
+  <span>Vyrion · Scrypt proof of work · 21,000,000 VYRN · no premine</span>
+  <span>Swaps run between wallets; vyrionnet.com never holds your coins.</span>
+</footer>
+<div id="toasts" aria-live="polite"></div>
+<script src="/swap.js"></script>
+</body>
+</html>

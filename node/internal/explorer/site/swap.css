@@ -1,0 +1,46 @@
+/* vyrionnet.com/swap: buy VYRN from a Base wallet. On top of app.css and site.css. */
+.bs{max-width:880px}
+.bs-hero h1{font-size:clamp(24px,5vw,34px);line-height:1.15;margin:4px 0 10px}
+.bs-hero .sub{max-width:720px}
+.bs-c{padding:0 .2em;border-radius:6px}
+.bs-c.u{color:#7FB5FF}
+.bs-c.e{color:#B8C2F5}
+.bs section{margin-top:16px}
+.bs-wallet{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px}
+.bs-wallet .grow{flex:1;min-width:200px}
+.bs-wl{display:flex;flex-wrap:wrap;gap:8px}
+.bs-wl button img{width:20px;height:20px;border-radius:5px;vertical-align:middle;margin-right:6px}
+.bs-tabs{display:flex;gap:6px;margin:0 0 10px}
+.bs-tabs button{border:1px solid var(--line);background:transparent;color:var(--muted);padding:7px 14px;border-radius:999px;font:inherit;cursor:pointer}
+.bs-tabs button.on{color:var(--text);background:var(--panel2);border-color:var(--cyan)}
+.bs-off{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:4px 14px;padding:12px 0;border-top:1px solid var(--line)}
+.bs-off:first-of-type{border-top:0}
+.bs-off .p{font:700 17px/1.2 var(--mono)}
+.bs-off .m{color:var(--muted);font-size:13.5px}
+.bs-ico{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:50%;font:800 15px/1 inherit;color:#fff}
+.bs-ico.u{background:linear-gradient(145deg,#5AA0F0,#2563C9)}
+.bs-ico.e{background:linear-gradient(145deg,#B8C2F5,#6A78D1)}
+.bs-form label{display:block;margin:10px 0 4px}
+.bs-form input{width:100%}
+.bs-total{font:700 20px/1.3 var(--mono);margin:12px 0 4px}
+.bs-steps{list-style:none;padding:0;margin:14px 0}
+.bs-steps li{display:flex;gap:10px;align-items:flex-start;padding:8px 0}
+.bs-steps li i{flex:none;width:22px;height:22px;border-radius:50%;border:2px solid var(--line);margin-top:1px}
+.bs-steps li.on i{background:var(--green);border-color:var(--green)}
+.bs-steps li.cur i{border-color:var(--cyan);box-shadow:0 0 0 4px rgba(0,229,255,.12)}
+.bs-steps li.bad i{border-color:var(--amber)}
+.bs-steps li span{flex:1}
+.bs-big{font-size:16px}
+.bs-warn{border-color:var(--amber)}
+.bs .kv{word-break:break-all}
+.bs-how ol{padding-left:20px}
+.bs-how li{margin:6px 0}
+@media (max-width:560px){
+  .bs-off{grid-template-columns:auto minmax(0,1fr)}
+  .bs-off .btn{grid-column:1 / -1;width:100%}
+  .bs-form .btn{width:100%}
+}
+.bs-amber{color:var(--amber)}
+.bs-row{gap:8px;flex-wrap:wrap}
+.bs-mt{margin-top:10px}
+.bs-m0{margin-top:0}

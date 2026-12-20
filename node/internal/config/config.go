@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -111,16 +112,23 @@ type Config struct {
 
 	// Atomic swaps: the Dogecoin data service ("" = BlockCypher on mainnet,
 	// or a Blockbook server URL) and an optional BlockCypher token.
-	DogeAPI       string
-	DogeAPIToken  string // BlockCypher token; also used for LTC and DASH unless they set their own
-	LtcAPI        string
-	LtcAPIToken   string
-	DashAPI       string
-	DashAPIToken  string
-	BchAPI        string  // electrum:host:port,... or a Blockbook URL; default: public Electrum servers
-	XrpAPI        string  // XRP Ledger JSON-RPC server URLs; default: public servers
-	XlmAPI        string  // Stellar Horizon server URLs; default: public servers
-	SwapTimeScale float64 // regtest only: divide swap deadlines (tests)
+	DogeAPI        string
+	DogeAPIToken   string // BlockCypher token; also used for LTC and DASH unless they set their own
+	LtcAPI         string
+	LtcAPIToken    string
+	DashAPI        string
+	DashAPIToken   string
+	BchAPI         string  // electrum:host:port,... or a Blockbook URL; default: public Electrum servers
+	XrpAPI         string  // XRP Ledger JSON-RPC server URLs; default: public servers
+	XlmAPI         string  // Stellar Horizon server URLs; default: public servers
+	BaseAPI        string  // Base JSON-RPC server URLs; default: public servers
+	BaseContract   string  // Base swap contract address; default: the deployed one
+	BaseUSDC       string  // Base USDC token address (tests only); default: Circle's
+	SwapBoard      bool    // explorer: serve the swap offer board and the /swap page
+	SwapBoardClaim bool    // explorer: send buyers' VYRN claims with this node's wallet if a seller's wallet does not
+	SwapBoardURL   string  // wallet: the offer board to publish to; default https://vyrionnet.com on mainnet; off: none
+	BaseAppID      string  // explorer: the /swap page's Base.dev app id (its base:app_id meta tag)
+	SwapTimeScale  float64 // regtest only: divide swap deadlines (tests)
 
 	explicit map[string]bool
 }
@@ -391,6 +399,26 @@ func (c *Config) Set(k, v string) error {
 		c.XrpAPI = v
 	case "xlmapi":
 		c.XlmAPI = v
+	case "baseapi":
+		c.BaseAPI = v
+	case "basecontract":
+		c.BaseContract = v
+	case "baseusdc":
+		c.BaseUSDC = v
+	case "swapboard":
+		c.SwapBoard, err = strconv.ParseBool(v)
+	case "swapboardclaim":
+		c.SwapBoardClaim, err = strconv.ParseBool(v)
+	case "basedevappid":
+		if !regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`).MatchString(v) {
+			err = errors.New("letters, digits, - and _ only")
+		}
+		c.BaseAppID = v
+	case "swapboardurl":
+		if v != "" && v != "off" && !strings.HasPrefix(v, "https://") && !strings.HasPrefix(v, "http://") {
+			err = errors.New("an https:// address, or off")
+		}
+		c.SwapBoardURL = v
 	case "swaptimescale":
 		c.SwapTimeScale, err = strconv.ParseFloat(v, 64)
 	case "lockmaxamount":

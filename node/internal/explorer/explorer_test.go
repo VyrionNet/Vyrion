@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/vyrion-network/vyrion-node/internal/board"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -250,5 +251,35 @@ func TestBlockLookupWithTxidExplains(t *testing.T) {
 	}
 	if r, b := do(t, s.Handler(), "GET", "/api/v1/block/"+strings.Repeat("2", 64), "", ""); r.StatusCode != 404 || strings.Contains(b, "transaction id") {
 		t.Fatalf("unknown hash: %d %s", r.StatusCode, b)
+	}
+}
+
+func TestSwapPageAndBoard(t *testing.T) {
+	s, _ := fakeServer(t)
+	h := s.Handler()
+	if r, _ := do(t, h, "GET", "/swap", "", ""); r.StatusCode == 200 {
+		t.Fatal("/swap served without a board")
+	}
+	if r, _ := do(t, h, "GET", "/api/v1/board/info", "", ""); r.StatusCode != 404 {
+		t.Fatal("board API without a board")
+	}
+	s, _ = fakeServer(t)
+	s.Board = &board.Board{Dir: t.TempDir(), Network: "main", ChainID: 8453}
+	s.BaseAppID = `abc"><script>`
+	h = s.Handler()
+	r, b := do(t, h, "GET", "/swap", "", "")
+	if r.StatusCode != 200 || !strings.Contains(b, "Buy VYRN") {
+		t.Fatalf("/swap: %d", r.StatusCode)
+	}
+	if csp := r.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "style-src 'self';") || strings.Contains(csp, "unsafe") {
+		t.Errorf("swap CSP: %q", csp)
+	}
+	if strings.Contains(b, "<script>") || !strings.Contains(b, `name="base:app_id" content="abc&#34;&gt;&lt;script&gt;"`) {
+		t.Error("app id not escaped")
+	}
+	for _, p := range []string{"/swap.js", "/swap.css", "/swap-manifest.json", "/api/v1/board/info", "/api/v1/board/offers"} {
+		if r, _ := do(t, h, "GET", p, "", ""); r.StatusCode != 200 {
+			t.Errorf("%s: %d", p, r.StatusCode)
+		}
 	}
 }

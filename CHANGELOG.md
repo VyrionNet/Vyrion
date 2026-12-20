@@ -7,6 +7,49 @@ chain rules. Every release is signed with the Vyrion release key and checked
 by the wallet before it installs (see [docs/RELEASING.md](docs/RELEASING.md)).
 Mainnet launched on 24 November 2026.
 
+## 0.23.0: optional
+
+**Atomic swaps with USDC and ETH on Base, and the swap offer board**
+- Wallet → Atomic Swap now also trades VYRN against **USDC on Base**
+  (Circle's native USDC) and **ETH on Base**, with the same two codes.
+- They are locked in the **Vyrion swap contract** on Base
+  (`node/contrib/base`): no owner, no admin, no fees, cannot be changed.
+  Only the receiver with the secret, or after the deadline the refund to the
+  sender, can release a lock.
+  - The wallet refuses any contract address whose code is not exactly the
+    Vyrion swap contract, byte for byte.
+  - USDC and ETH share one Base address per wallet, from the recovery
+    phrase. Base fees are paid in ETH: keep about 0.0005 ETH there.
+  - Transactions are signed in the wallet (EIP-1559), never sent if they
+    would fail, capped at 0.003 ETH in fees, and re-sent with a higher fee
+    if stuck.
+  - Swaps from 5 to 250,000 USDC and 0.002 to 50 ETH.
+  - Data from public Base RPC servers, or set `baseapi=`.
+- **Swap offer board** at vyrionnet.com/swap: anyone with a Base wallet
+  (Coinbase Wallet / the Base app, MetaMask, Rabby…) can buy VYRN with USDC
+  or ETH, with no download.
+  - Sellers publish standing offers from the Swap page ("Sell on the offer
+    board") or with `boardpublish`. Their wallet checks each buyer, locks
+    the VYRN for them first, claims the payment and sends the VYRN, all by
+    itself while it runs unlocked.
+  - Buyers sign a message (no fee), pay once the seller's VYRN are locked
+    and confirmed for them, and get a Refund button if the seller never
+    claims. The board holds no coins and no keys.
+  - New settings: `swapboardurl` (wallet), `swapboard`, `swapboardclaim`,
+    `basedevappid` (board node). New RPCs: `boardpublish`, `boardoffers`,
+    `boardwithdraw`.
+- The contract is deployed on Base mainnet at
+  [0x81256D06A56906deacF585B43dB0a45B44E65c15](https://basescan.org/address/0x81256D06A56906deacF585B43dB0a45B44E65c15#code)
+  (source verified on Basescan; the wallet also checks its code itself), so
+  USDC and ETH work with no settings. See [docs/BASE-DEPLOY.md](docs/BASE-DEPLOY.md).
+- Tested against 400 signed transactions from ethers.js, the real contract
+  bytecode on a built-in EVM, Foundry unit, fuzz and invariant tests, a real
+  EVM node (anvil), and end to end with a simulated Base network and a real
+  browser buying on /swap (`contrib/e2e-base.sh`).
+- Both people need 0.23.0 for USDC and ETH swaps by code. Older wallets
+  refuse those codes instead of misreading them. No change to the chain
+  rules.
+
 ## 0.22.5: optional
 
 **Atomic swaps with Stellar (XLM)**

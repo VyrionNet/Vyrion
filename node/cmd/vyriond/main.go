@@ -695,7 +695,11 @@ func run(args []string) (retErr error) {
 	}
 	servers := []*http.Server{rpcSrv, p2pSrv}
 	if cfg.Explorer {
-		ex, err := publicExplorer(&cfg, params, methods, am, svc.StratumURL, log)
+		bd, err := swapBoard(&cfg, params, svc, log)
+		if err != nil {
+			return err
+		}
+		ex, err := publicExplorer(&cfg, params, methods, am, svc.StratumURL, bd, log)
 		if err != nil {
 			return err
 		}
@@ -966,6 +970,15 @@ func startSwaps(cfg *config.Config, params *blockchain.Params, svc *chainnode.Se
 		alts = append(alts, &swap.Alt{Chain: altcoin.XLM, Net: net, Horizon: h,
 			Key: func() (altcoin.Key, error) { return svc.Wallet.AltKey(altcoin.XLM.KeyTag, 0) }})
 	}
+	uc, ec, err := chainnode.BaseFor(params.Name, cfg.BaseAPI, cfg.BaseContract, cfg.BaseUSDC)
+	if err != nil {
+		return err
+	}
+	if uc != nil {
+		baseKey := func() (altcoin.Key, error) { return svc.Wallet.AltKey(altcoin.ETH.KeyTag, 0) }
+		alts = append(alts, &swap.Alt{Chain: altcoin.USDC, Net: altcoin.USDC.Net(params.Name), Base: uc, Key: baseKey},
+			&swap.Alt{Chain: altcoin.ETH, Net: altcoin.ETH.Net(params.Name), Base: ec, Key: baseKey})
+	}
 	dir := filepath.Join(cfg.DataDir, "swaps")
 	if params.Name != "main" {
 		dir += "-" + params.Name
@@ -981,6 +994,15 @@ func startSwaps(cfg *config.Config, params *blockchain.Params, svc *chainnode.Se
 		}
 		eng.T = swap.Default.Scaled(cfg.SwapTimeScale)
 		every = time.Second
+	}
+	if uc != nil {
+		url := cfg.SwapBoardURL
+		if url == "" && params.Name == "main" {
+			url = "https://vyrionnet.com"
+		}
+		if url != "" && url != "off" {
+			eng.Board = &swap.BoardLink{URL: url, Sign: svc.Wallet.SignMessage}
+		}
 	}
 	svc.Swaps = eng
 	eng.Run(every)

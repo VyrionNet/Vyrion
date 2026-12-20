@@ -2,15 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"time"
 
 	"github.com/vyrion-network/vyrion-node/internal/agents"
 	"github.com/vyrion-network/vyrion-node/internal/blockchain"
+	"github.com/vyrion-network/vyrion-node/internal/board"
+	"github.com/vyrion-network/vyrion-node/internal/chainnode"
 	"github.com/vyrion-network/vyrion-node/internal/config"
 	"github.com/vyrion-network/vyrion-node/internal/explorer"
 	"github.com/vyrion-network/vyrion-node/internal/node"
@@ -23,7 +27,7 @@ import (
 // explorer.AllowedMethods, plus sendrawtransaction for broadcasting, so it can
 // never reach the wallet, mining controls or any other node method.
 func publicExplorer(cfg *config.Config, params *blockchain.Params, methods map[string]rpc.Method, am *agents.Manager,
-	stratumURL string, log *slog.Logger) (*http.Server, error) {
+	stratumURL string, bd *board.Board, log *slog.Logger) (*http.Server, error) {
 	allowed := make(map[string]rpc.Method, len(explorer.AllowedMethods))
 	for _, name := range explorer.AllowedMethods {
 		m, ok := methods[name]
@@ -62,7 +66,9 @@ func publicExplorer(cfg *config.Config, params *blockchain.Params, methods map[s
 		Assets: ui.StaticFS(),
 		Info: explorer.Info{Network: params.Name, Version: node.Version, ChainID: params.Magic, AddrVersion: params.AddrVersion,
 			HybridHeight: params.HybridHeight, Stratum: stratumURL, P2P: cfg.ExternalURL},
-		Log: log,
+		Log:       log,
+		Board:     bd,
+		BaseAppID: cfg.BaseAppID,
 	}
 	return &http.Server{
 		Addr:              cfg.ExplorerBind,
@@ -73,4 +79,58 @@ func publicExplorer(cfg *config.Config, params *blockchain.Params, methods map[s
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    32 << 10,
 	}, nil
+}
+
+// swapBoard builds the swap offer board (config swapboard=1, with the public
+// explorer): sellers' wallets publish offers to it; buyers on Base take them
+// at /swap. The board holds no coins and cannot move any.
+func swapBoard(cfg *config.Config, params *blockchain.Params, svc *chainnode.Service, log *slog.Logger) (*board.Board, error) {
+	if !cfg.SwapBoard {
+		return nil, nil
+	}
+	uc, _, err := chainnode.BaseFor(params.Name, cfg.BaseAPI, cfg.BaseContract, cfg.BaseUSDC)
+	if err != nil {
+		return nil, err
+	}
+	if uc == nil {
+		log.Warn("swapboard=1 but no Base swap contract is set (basecontract): the offer board is off")
+		return nil, nil
+	}
+	sv := chainnode.SwapVyrion{S: svc}
+	bd := &board.Board{
+		Dir:     filepath.Join(cfg.DataDir, "swapboard-"+params.Name),
+		Network: params.Name,
+		VerifyVyrion: func(address, sig, message string) bool {
+			ok, err := svc.Wallet.VerifyMessage(address, sig, message)
+			return err == nil && ok
+		},
+		ValidVyrion: sv.ValidAddress,
+		Base:        uc.RPC,
+		USDC:        uc.USDC,
+		ChainID:     uc.ChainID,
+		HTLC:        uc.HTLC,
+		Ready:       uc.Check, // the contract's code must be exactly the Vyrion swap contract
+		Lock: func(id string) (board.LockView, bool) {
+			l, ok := sv.Lock(id)
+			if !ok {
+				return board.LockView{}, false
+			}
+			return board.LockView{Status: l.Status, Claim: l.Claim, Amount: l.Amount, Hash: hex.EncodeToString(l.Hash[:]),
+				ExpiryTime: l.ExpiryTime, Confs: int(l.Confirmations), Recommend: int(l.Recommended)}, true
+		},
+	}
+	if cfg.SwapBoardClaim {
+		bd.ClaimFor = func(lockID, secretHex string) (string, error) {
+			var sec [32]byte
+			b, err := hex.DecodeString(secretHex)
+			if err != nil || len(b) != 32 {
+				return "", errors.New("bad secret")
+			}
+			copy(sec[:], b)
+			return sv.Claim(lockID, sec)
+		}
+		go bd.Watch(make(chan struct{}))
+	}
+	log.Info("swap offer board on", "contract", uc.HTLC.String(), "claims", cfg.SwapBoardClaim)
+	return bd, nil
 }

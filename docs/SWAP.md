@@ -1,8 +1,10 @@
-# Atomic swaps: VYRN ⇄ DOGE, LTC, DASH, BCH, XRP, XLM
+# Atomic swaps: VYRN ⇄ DOGE, LTC, DASH, BCH, XRP, XLM, USDC, ETH
 
 Two people trade VYRN for Dogecoin (0.22.1), Litecoin or Dash (0.22.3),
-Bitcoin Cash or XRP (0.22.4), or Stellar (0.22.5) directly, without an
-exchange or a middleman.
+Bitcoin Cash or XRP (0.22.4), Stellar (0.22.5), or USDC and ETH on Base
+(0.23.0) directly, without an exchange or a middleman. From 0.23.0, anyone
+with a Base wallet (Coinbase Wallet, MetaMask, Rabby…) can also buy VYRN on
+the **swap offer board** at vyrionnet.com/swap (see "Base" below).
 Each side locks coins on its own chain, under the same SHA-256 hash:
 
 - VYRN goes in a hash lock ([HASHLOCKS.md](HASHLOCKS.md), consensus 7, block 27,500).
@@ -12,6 +14,8 @@ Each side locks coins on its own chain, under the same SHA-256 hash:
   hash, with `CancelAfter` at the deadline (see "XRP" below).
 - XLM goes in a Stellar escrow account whose only signers are the same hash,
   the receiver's key and a pre-authorized refund (see "Stellar" below).
+- USDC and ETH on Base go in the Vyrion swap contract (`VyrionHTLC`, no
+  owner, no fees, cannot be changed) under the same hash (see "Base" below).
 
 Either both sides claim, or both locks expire and go back to their owners.
 The wallet does every step automatically; the people only exchange two codes.
@@ -220,6 +224,102 @@ Stellar rules to know:
   pre-authorized transactions) and against the escrow transactions built
   with the SDK's own XDR types.
 
+## Base: USDC and ETH
+
+Base is Coinbase's Ethereum layer 2. 0.23.0 swaps VYRN against **USDC on
+Base** (Circle's native USDC) and **ETH on Base**, two ways:
+
+1. **By code**, like every other coin: Wallet → Atomic Swap → USDC or ETH.
+2. **On the swap offer board** (vyrionnet.com/swap): a seller publishes a
+   standing offer from the Vyrion wallet; buyers open the page in any Base
+   wallet and buy VYRN without installing anything but needing a Vyrion
+   address to receive the VYRN.
+
+### The contract
+
+`node/contrib/base/src/VyrionHTLC.sol` (Solidity 0.8.24, about 130 lines):
+
+- `lock(receiver, token, amount, hash, expiry)`: token is ETH (zero address)
+  or the USDC address fixed at deployment, nothing else. The expiry must be
+  in the future and at most 7 days away. For USDC the contract checks it
+  received exactly `amount` (a token that charges fees is refused).
+- `claim(id, secret)`: before the expiry, with `sha256(secret) == hash`.
+  Anyone may send it; the coins always go to the receiver. The secret is
+  stored on chain (`secrets(id)`) and in the `Claimed` event.
+- `refund(id)`: from the expiry on. Anyone may send it; the coins always go
+  back to the sender.
+- The lock id is `keccak256(abi.encode(sender, receiver, token, amount, hash,
+  expiry))`, so the other side can compute it from the swap's terms and
+  read the lock with `locks(id)`.
+- No owner, no admin, no pause, no upgrade, no fee. Reentrancy cannot pay
+  twice: the state changes before any transfer.
+- Build: solc 0.8.24, optimizer 200 runs, EVM cancun, metadata hash off. The
+  wallet carries the expected runtime bytecode and refuses to use a contract
+  address whose code differs from it byte for byte (with the USDC address
+  filled in).
+
+### What the wallet does
+
+- One Base address per wallet, made from the recovery phrase; USDC and ETH
+  share it. **Base fees are paid in ETH**, so keep a little ETH (about 0.0005)
+  there even to move USDC.
+- Transactions are EIP-1559 (type 2), signed in the wallet (RFC 6979, low S),
+  with the fee cap at twice the base fee plus the tip; the wallet refuses to
+  pay more than 0.003 ETH for one transaction. It estimates gas first and
+  never sends a transaction that would revert. A stuck transaction is
+  re-sent with a 25% higher fee.
+- USDC: approve exactly the amount, then lock.
+- Confirmations: USDC 10 blocks up to 1,000, 60 up to 25,000, then 300;
+  ETH 10 up to 0.5, 60 up to 10, then 300 (a Base block is 2 seconds).
+- Swap sizes: 5 to 250,000 USDC (6 decimals), 0.002 to 50 ETH.
+- Claims are never sent once the next block could be at or past the expiry;
+  refunds only once the latest block's time has passed it.
+- `coinsend USDC|ETH 0x… amount` refuses contract addresses (coins sent to a
+  contract are often lost).
+- Data: public Base RPC servers (mainnet.base.org, publicnode, llamarpc), or
+  `baseapi=` with your own (comma-separated).
+- The mainnet contract: `0x81256D06A56906deacF585B43dB0a45B44E65c15`
+  (https://basescan.org/address/0x81256D06A56906deacF585B43dB0a45B44E65c15#code, source verified).
+  Built into 0.23.0; `basecontract=` overrides it (wallets still check the
+  code), `baseapi=` sets RPC servers, `baseusdc=` is for test networks only.
+
+### The swap offer board
+
+- **Seller** (Vyrion wallet, Swap page → "Sell on the offer board", or
+  `boardpublish USDC 0.25 20 1000`): price per VYRN, smallest purchase, total
+  for sale, buyers at once (1–20), hours the offer stays up. The offer is
+  signed with the seller's Vyrion address. The wallet must stay running and
+  unlocked while the offer is up, with a little ETH at its Base address.
+- **Buyer** (vyrionnet.com/swap, any Base wallet):
+  1. Picks an offer, enters the amount and a Vyrion address, and signs a
+     message (EIP-191; no transaction, no fee) naming offer, amount, price,
+     Vyrion address and paying address.
+  2. The seller's wallet sees the purchase within about 15 seconds and
+     checks it itself (signature, amounts, that the buyer holds the coins).
+     It locks the VYRN for the buyer's Vyrion address (lifetime 6 hours).
+  3. Once that lock has its confirmations, the page lets the buyer pay:
+     approve (USDC) and lock in the contract, for the seller's Base address,
+     under the same hash, expiring 2 hours after the start. The buyer has 30
+     minutes to pay. Before enabling payment the board checks the VYRN lock:
+     right address, amount and hash, confirmed, and lasting at least 3 hours
+     past the payment's expiry; the page checks the contract and terms again.
+  4. The seller's wallet claims the payment, which publishes the secret, and
+     then sends the claim of the buyer's VYRN lock itself (anyone may; the
+     VYRN can only go to the buyer). The page can also ask the board to send
+     it, and shows the `claimlock` command for doing it by hand.
+  5. If the seller never claims, the page offers **Refund** after the 2 hours.
+- The board (`swapboard=1` on the node that serves the explorer) holds no
+  coins and no keys; it relays signed offers and purchases. Limits: one
+  purchase in progress per buyer, 5 purchases per IP an hour, 10 offers per
+  seller, 500 in all; purchases are kept a day. With `swapboardclaim=1` it
+  also sends buyers' VYRN claims from its node's wallet if a seller's wallet
+  does not.
+- Settings: `swapboard`, `swapboardclaim` (board node); `swapboardurl`
+  (seller's wallet; default https://vyrionnet.com on mainnet, `off` for none).
+- API: `GET /api/v1/board/info`, `/offers`, `/take/{id}`, `/takes?maker=`;
+  `POST /api/v1/board/offer`, `/withdraw`, `/quote`, `/take`, `/update`,
+  `/take/{id}/claim`.
+
 ## If someone stops halfway
 
 - **Nobody has locked yet:** either side can cancel. Nothing is lost.
@@ -288,7 +388,8 @@ and the secrets come from the wallet seed.
   name the coin. An older wallet refuses them with "made by a newer wallet:
   update this wallet", or "update this wallet" for a coin it does not know.
   It can never mistake one for a Dogecoin code. Both people need 0.22.3 for
-  LTC and DASH, 0.22.4 for BCH and XRP, and 0.22.5 for XLM.
+  LTC and DASH, 0.22.4 for BCH and XRP, 0.22.5 for XLM, and 0.23.0 for USDC
+  and ETH.
 - An accept code must name the same coin as its offer. Both sides' addresses
   must be plain key addresses of that coin's network.
 
@@ -297,7 +398,7 @@ and the secrets come from the wallet seed.
 | RPC | What |
 |---|---|
 | `coininfo ( "coin" )` | Address, balance (XRP, XLM: free above the reserve or minimum balance), pending, limits and data service for each coin (or one) |
-| `coinsend "coin" "address" amount ( tag_or_memo )` | Send DOGE, LTC, DASH, BCH, XRP or XLM out of the wallet (XRP destination tag; XLM memo, a number or up to 28 bytes of text) |
+| `coinsend "coin" "address" amount ( tag_or_memo )` | Send DOGE, LTC, DASH, BCH, XRP, XLM, USDC or ETH out of the wallet (XRP destination tag; XLM memo, a number or up to 28 bytes of text) |
 | `dogeinfo`, `dogesend "address" amount` | The same for Dogecoin (0.22.1 names) |
 | `swapoffer "sell_vyrn\|buy_vyrn" vyrn amount ( "coin" )` | Make an offer (coin DOGE by default; `sell_doge`, `sell_ltc`, `sell_dash`, `sell_bch`, `sell_xrp`, `sell_xlm` also work). Returns the offer code |
 | `swappreview "offer code"` | What accepting would mean, in plain words |
@@ -305,9 +406,12 @@ and the secrets come from the wallet seed.
 | `swapstart "accept code"` | Maker: start the swap (locks the maker's coins) |
 | `swaplist` / `swapget "id"` | Swaps with coin, stage, status, deadlines and events |
 | `swapcancel "id"` | Cancel before anything is locked |
+| `boardpublish "USDC\|ETH" price vyrn_min vyrn_max ( max_open hours )` | Sell VYRN on the swap offer board |
+| `boardoffers` / `boardwithdraw "id"` | This wallet's board offers; take one off the board |
 
 Config: `dogeapi`, `dogeapitoken`, `ltcapi`, `ltcapitoken`, `dashapi`,
-`dashapitoken`, `bchapi`, `xrpapi`, `xlmapi`. The test-only setting `swaptimescale` (regtest only) shortens
+`dashapitoken`, `bchapi`, `xrpapi`, `xlmapi`, `baseapi`, `basecontract`,
+`baseusdc` (test networks), `swapboardurl`, `swapboard`, `swapboardclaim`. The test-only setting `swaptimescale` (regtest only) shortens
 all deadlines.
 
 ## Tests
@@ -331,10 +435,25 @@ all deadlines.
     amounts
   - the transaction parsers against truncated, corrupted and hostile input
     (zero outputs, lengths near the integer limit): an error, never a crash
+  - Base: Keccak-256, RLP and EIP-1559 signing checked against 400 signed
+    transactions and 259 accounts from ethers.js; EIP-55, EIP-191, ABI
+  - Base contract: the real bytecode on a built-in EVM (`basetest`): ETH and
+    USDC lock, claim and refund, bad terms, fee-charging and frozen tokens,
+    reentrancy, each failure's custom error; and Foundry (`contrib/base`):
+    unit, fuzz (2,000 runs) and invariant tests, plus the wallet's own code
+    against anvil (`anvil-check.sh`)
 - **`internal/swap`:**
   - codes, deadlines and amount limits for each coin
   - version-1 codes stay Dogecoin and 0.22.1-compatible
   - coin mix-ups between offer and accept are refused
+  - the Base engine against the simulated chain: USDC lock/claim/secret,
+    ETH refund, refunds finishing (also when someone else sends them), wrong
+    contract or chain refused, a stuck transaction re-sent and adopted
+  - the offer board end to end (`boardlink_test.go`): publish, a buyer's
+    signed purchase, the seller's lock, the buyer's Base lock, the claim and
+    the buyer's VYRN; a buyer who cannot pay is refused before anything is
+    locked; `internal/board`: forged offers, updates and secrets refused,
+    the pay check
   - the XRP engine against a simulated ledger: escrow checks, finding the
     claim behind 450 later transactions, the claim-fee rule, deadlines, and
     backing off after a failed result
@@ -363,7 +482,15 @@ all deadlines.
   - a taker who disappears before locking
   - a maker who disappears after the taker locked (the DOGE, LTC, XRP and
     XLM locks all refund)
+- **`contrib/e2e-base.sh`:** two nodes, one serving the explorer with the
+  offer board, and `contrib/fakebase` (the real contract on the built-in EVM,
+  a block a second). VYRN→USDC and ETH→VYRN by code; Base sends (contracts
+  and bad addresses refused); the offer board bought from a real browser
+  (Chromium with a Base wallet announced over EIP-6963:
+  `contrib/base/e2e-browser.py`), once with USDC and once with ETH; a USDC
+  lock refunded when the other side disappears; no Base transaction may
+  revert.
 
 **Try small amounts first on a coin's live network** between two wallets you
 control. For example: 1 VYRN for 0.05 LTC, 0.1 DASH, 0.01 BCH, 10 XRP or
-20 XLM.
+20 XLM, 5 USDC or 0.002 ETH.

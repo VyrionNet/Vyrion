@@ -43,6 +43,7 @@ import (
 	"time"
 
 	"github.com/vyrion-network/vyrion-node/internal/altcoin"
+	"github.com/vyrion-network/vyrion-node/internal/board"
 )
 
 const (
@@ -112,6 +113,7 @@ type Alt struct {
 	Backend altcoin.Backend  // UTXO coins
 	XRPL    *altcoin.XRPL    // XRP
 	Horizon *altcoin.Horizon // Stellar (Chain.Stellar)
+	Base    *BaseConf        // Base ETH / USDC (Chain.EVM)
 	Key     func() (altcoin.Key, error)
 }
 
@@ -120,6 +122,9 @@ func (a *Alt) Address(k altcoin.Key) string {
 	if a.Chain.Stellar {
 		return altcoin.XLMAddress(altcoin.XLMPub(k.Ed25519()))
 	}
+	if a.Chain.EVM {
+		return k.EVMAddress().String()
+	}
 	return a.Net.PKHAddress(k.PKH())
 }
 
@@ -127,6 +132,10 @@ func (a *Alt) Address(k altcoin.Key) string {
 func (a *Alt) CheckSwapAddress(s string) error {
 	if a.Chain.Stellar {
 		_, err := altcoin.DecodeXLMAddress(s)
+		return err
+	}
+	if a.Chain.EVM {
+		_, err := altcoin.ParseEVMAddress(s)
 		return err
 	}
 	_, err := a.Net.DecodePKH(s)
@@ -140,6 +149,9 @@ func (a *Alt) Service() string {
 	}
 	if a.Horizon != nil {
 		return a.Horizon.Name()
+	}
+	if a.Base != nil && a.Base.RPC != nil {
+		return a.Base.RPC.Name()
 	}
 	if a.Backend != nil {
 		return a.Backend.Name()
@@ -178,22 +190,29 @@ type Swap struct {
 	VLockID  string `json:"vyrn_lock,omitempty"`  // our own Vyrion lock
 	VOtherID string `json:"vyrn_other,omitempty"` // the other side's Vyrion lock
 	// other coin: our funding of a contract, the other side's, and our spend of one
-	FundRaw    string    `json:"fund_raw,omitempty"`
-	FundTx     string    `json:"fund_tx,omitempty"`
-	OtherFund  string    `json:"other_fund,omitempty"` // txid:vout of the contract we spend (XRP: owner:sequence:ledger:0; XLM: escrow account:0)
-	OtherValue int64     `json:"other_value,omitempty"`
-	SpendRaw   string    `json:"spend_raw,omitempty"`
-	SpendTx    string    `json:"spend_tx,omitempty"`
-	XSpend     *xrpSpend `json:"xrp_spend,omitempty"`   // XRP: what SpendRaw is, to sign it again if it expires
-	XFail      string    `json:"xrp_fail,omitempty"`    // XRP: the last result code that failed (tec...)
-	XFailAt    int64     `json:"xrp_fail_at,omitempty"` // and when: no new attempt for a while
-	XLedger    uint32    `json:"xrp_ledger,omitempty"`  // XRP: ledger our escrow was created in
-	Secret     string    `json:"secret,omitempty"`      // learned from the other side's claim (taker)
-	LastError  string    `json:"last_error,omitempty"`
-	NextDoge   int64     `json:"-"`
-	Events     []Event   `json:"events"`
-	OfferCode  string    `json:"offer_code,omitempty"`
-	AcceptCode string    `json:"accept_code,omitempty"`
+	FundRaw    string                `json:"fund_raw,omitempty"`
+	FundTx     string                `json:"fund_tx,omitempty"`
+	OtherFund  string                `json:"other_fund,omitempty"` // txid:vout of the contract we spend (XRP: owner:sequence:ledger:0; XLM: escrow account:0)
+	OtherValue int64                 `json:"other_value,omitempty"`
+	SpendRaw   string                `json:"spend_raw,omitempty"`
+	SpendTx    string                `json:"spend_tx,omitempty"`
+	XSpend     *xrpSpend             `json:"xrp_spend,omitempty"`   // XRP: what SpendRaw is, to sign it again if it expires
+	XFail      string                `json:"xrp_fail,omitempty"`    // XRP: the last result code that failed (tec...)
+	XFailAt    int64                 `json:"xrp_fail_at,omitempty"` // and when: no new attempt for a while
+	XLedger    uint32                `json:"xrp_ledger,omitempty"`  // XRP: ledger our escrow was created in
+	BaseTx     map[string]*BaseTxRec `json:"base_tx,omitempty"`     // Base: our approve / fund / spend transactions
+	Secret     string                `json:"secret,omitempty"`      // learned from the other side's claim (taker)
+	LastError  string                `json:"last_error,omitempty"`
+	NextDoge   int64                 `json:"-"`
+	Events     []Event               `json:"events"`
+	OfferCode  string                `json:"offer_code,omitempty"`
+	AcceptCode string                `json:"accept_code,omitempty"`
+	// offer board purchases (see boardlink.go)
+	Board          string `json:"board_take,omitempty"`  // the board's take id
+	BoardOffer     string `json:"board_offer,omitempty"` // our published offer
+	BoardMaker     string `json:"board_maker,omitempty"` // the address that signs our updates
+	BoardSent      string `json:"board_sent,omitempty"`  // the last state reported
+	BoardDelivered bool   `json:"board_delivered,omitempty"`
 }
 
 func (s *Swap) hash() [32]byte {
@@ -218,8 +237,9 @@ func (s *Swap) Ticker() string {
 }
 
 type store struct {
-	Version int     `json:"version"`
-	Swaps   []*Swap `json:"swaps"`
+	Version   int          `json:"version"`
+	Swaps     []*Swap      `json:"swaps"`
+	Published []*Published `json:"board_offers,omitempty"`
 }
 
 // Timing holds the swap deadlines; Default on every real network. Tests on
@@ -248,6 +268,10 @@ type Engine struct {
 	st   store
 	quit chan struct{}
 	wg   sync.WaitGroup
+
+	Board       *BoardLink // the offer board (nil: none)
+	boardPolled int64
+	boardDone   map[string]bool // takes this wallet refused (not asked again)
 }
 
 // Open loads the swaps saved in dir. alts are the coins this wallet can
@@ -508,6 +532,9 @@ func (e *Engine) dogeBalance(a *Alt) (int64, error) {
 }
 
 func (e *Engine) needDoge(a *Alt, amount int64) error {
+	if a.Chain.EVM {
+		return e.baseNeed(a, amount)
+	}
 	if a.Chain.Stellar {
 		return e.xlmNeed(a, amount)
 	}
@@ -821,12 +848,15 @@ func (e *Engine) Tick() {
 			changed = true
 		}
 	}
+	e.boardTick()
 	if changed {
 		if err := e.saveLocked(); err != nil {
 			e.log.Error("swap: cannot save swap records", "err", err)
 		}
 	}
 }
+
+func randRead(b []byte) (int, error) { return rand.Read(b) }
 
 func (e *Engine) fail(s *Swap, err error) {
 	msg := err.Error()
@@ -853,6 +883,15 @@ func (e *Engine) dogeDue(s *Swap) bool {
 func (e *Engine) contract(s *Swap) (altcoin.HTLC, string, error) {
 	var h altcoin.HTLC
 	h.Hash = s.hash()
+	if e.isBase(s) { // a lock in the Base swap contract
+		if t, err := e.baseTerms(s); err == nil {
+			in := ""
+			if a := e.alts[s.Ticker()]; a != nil && a.Base != nil {
+				in = " in contract " + a.Base.HTLC.String()
+			}
+			return h, "Base lock " + idHex(t.id) + in + " (" + t.sender.String() + " → " + t.receiver.String() + ")", nil
+		}
+	}
 	if e.isXLM(s) { // an escrow account from the funder to the receiver
 		f, r, _ := e.xlmParties(s)
 		return h, "escrow account " + f + " → " + r, nil
@@ -877,6 +916,9 @@ func (e *Engine) contract(s *Swap) (altcoin.HTLC, string, error) {
 // fundContract pays the swap's coins into its contract (once: the signed
 // transaction is stored first and re-broadcast if needed).
 func (e *Engine) fundContract(s *Swap) error {
+	if e.isBase(s) {
+		return e.baseFund(s)
+	}
 	if e.isXLM(s) {
 		return e.xlmFund(s)
 	}
@@ -928,6 +970,9 @@ func (e *Engine) fundContract(s *Swap) error {
 
 // txConfs: confirmations of one of the swap's other-coin transactions.
 func (e *Engine) txConfs(s *Swap, id string) (int, error) {
+	if e.isBase(s) {
+		return e.baseConfs(s, id)
+	}
 	if e.isXLM(s) {
 		return e.xlmConfs(s, id)
 	}
@@ -940,6 +985,10 @@ func (e *Engine) txConfs(s *Swap, id string) (int, error) {
 
 // resendFund sends our stored funding again (XRP: signed again if it expired).
 func (e *Engine) resendFund(s *Swap) {
+	if e.isBase(s) {
+		_ = e.baseFund(s)
+		return
+	}
 	if e.isXLM(s) {
 		_ = e.xlmFund(s)
 		return
@@ -954,6 +1003,9 @@ func (e *Engine) resendFund(s *Swap) {
 
 // resendSpend sends our stored claim/refund again (XRP: signed again if it expired).
 func (e *Engine) resendSpend(s *Swap) error {
+	if e.isBase(s) {
+		return e.baseRespend(s)
+	}
 	if e.isXLM(s) {
 		return e.xlmRespend(s)
 	}
@@ -972,6 +1024,9 @@ func alreadyKnown(err error) bool {
 
 // findContractFunding finds the contract's funding output with enough coins.
 func (e *Engine) findContractFunding(s *Swap) (altcoin.UTXO, bool, error) {
+	if e.isBase(s) {
+		return e.baseFind(s)
+	}
 	if e.isXLM(s) {
 		return e.xlmFind(s)
 	}
@@ -997,6 +1052,9 @@ func (e *Engine) findContractFunding(s *Swap) (altcoin.UTXO, bool, error) {
 
 // spendContract claims (with the secret) or refunds the contract to our key.
 func (e *Engine) spendContract(s *Swap, claim bool, secret [32]byte) error {
+	if e.isBase(s) {
+		return e.baseSpendTx(s, claim, secret)
+	}
 	if e.isXLM(s) {
 		return e.xlmSpendTx(s, claim, secret)
 	}
@@ -1045,6 +1103,9 @@ func (e *Engine) spendContract(s *Swap, claim bool, secret [32]byte) error {
 
 // contractSpendSecret looks for a spend of the contract and the secret in it.
 func (e *Engine) contractSpendSecret(s *Swap) (secret [32]byte, spendTx string, found bool, err error) {
+	if e.isBase(s) {
+		return e.baseSecret(s)
+	}
 	if e.isXLM(s) {
 		return e.xlmSecret(s)
 	}
@@ -1220,7 +1281,12 @@ func (e *Engine) stepMaker(s *Swap, now int64) error {
 			if altcoin.IsNotFound(err) {
 				if now > s.respExpiry()+int64(e.T.RefundGrace/time.Second) {
 					// After their deadline: did their refund win instead of our claim?
-					if _, spend, _, err2 := e.contractSpendSecret(s); err2 == nil && spend != "" && spend != s.SpendTx {
+					_, spend, _, err2 := e.contractSpendSecret(s)
+					if err2 == nil && e.isBase(s) && strings.HasPrefix(spend, "claim of ") { // claims always pay us
+						e.finish(s, "completed", fmt.Sprintf("Swap complete: you received %s %s (less the network fee).", altcoin.Format(s.Doge), s.Ticker()))
+						return nil
+					}
+					if err2 == nil && spend != "" && spend != s.SpendTx {
 						s.State = "wait_refund"
 						e.event(s, "Your %s claim was not confirmed before their deadline and they refunded. Your VYRN come back after %s unless they claim them.", s.Ticker(), when(s.initExpiry()))
 						return nil
@@ -1330,7 +1396,8 @@ func (e *Engine) refundOwn(s *Swap, now int64) error {
 		return nil
 	}
 	// Was it claimed by the other side (with the secret) or already refunded?
-	if s.SpendRaw == "" {
+	// (A Base contract's state is final once read: check it every time.)
+	if s.SpendRaw == "" || e.isBase(s) {
 		if _, spend, found, err := e.contractSpendSecret(s); err != nil {
 			return err
 		} else if spend != "" {
@@ -1438,6 +1505,10 @@ func (e *Engine) stepTaker(s *Swap, now int64) error {
 			}
 			if found {
 				secret, got = sec, true
+			} else if e.isBase(s) && strings.HasPrefix(spend, "refund of ") {
+				// the contract says refunded (by us or anyone; refund always pays the sender)
+				e.finish(s, "refunded", fmt.Sprintf("Refunded: your %s %s are back (less the network fee).", altcoin.Format(s.Doge), s.Ticker()))
+				return nil
 			} else if spend != "" && spend == s.SpendTx {
 				confs, err := e.txConfs(s, spend)
 				if err == nil && confs > 0 {
@@ -1618,6 +1689,9 @@ func (e *Engine) Deadlines(s *Swap) (makerLock, takerLock, takerBy int64) {
 	if s.T0 == 0 {
 		return 0, 0, 0
 	}
+	if s.Board != "" {
+		return s.initExpiry(), s.respExpiry(), s.T0 + int64(board.LockBy/time.Second)
+	}
 	return s.initExpiry(), s.respExpiry(), s.T0 + int64(e.T.TakerLockBy/time.Second)
 }
 
@@ -1632,6 +1706,9 @@ func (e *Engine) DogeInfo() (addr string, confirmed, pending int64, err error) {
 
 // CoinInfo is the wallet's address and balance on coin a.
 func (e *Engine) CoinInfo(a *Alt) (addr string, confirmed, pending int64, err error) {
+	if a.Chain.EVM {
+		return e.baseInfo(a)
+	}
 	if a.Chain.Stellar {
 		return e.xlmInfo(a)
 	}
@@ -1673,6 +1750,12 @@ func (e *Engine) SendCoin(ac *Alt, to string, amount int64) (string, int64, erro
 
 // SendCoinTag is SendCoin with an XRP destination tag or a Stellar memo id.
 func (e *Engine) SendCoinTag(ac *Alt, to string, amount int64, tag *uint32) (string, int64, error) {
+	if ac.Chain.EVM {
+		if tag != nil {
+			return "", 0, errors.New("Base payments have no destination tag or memo")
+		}
+		return e.baseSendCoin(ac, to, amount)
+	}
 	if ac.Chain.Stellar {
 		memo := ""
 		if tag != nil {
@@ -1750,6 +1833,9 @@ func (e *Engine) SendCoinMemo(ac *Alt, to string, amount int64, memo string) (st
 
 // canReceive: can this wallet receive coin a in a swap (XRP/XLM accounts)?
 func (e *Engine) canReceive(a *Alt) error {
+	if a.Chain.EVM {
+		return e.baseCanReceive(a)
+	}
 	if a.Chain.Stellar {
 		return e.xlmCanReceive(a)
 	}

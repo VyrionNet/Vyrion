@@ -17,15 +17,19 @@ import (
 // Net is one network of a chain: its address prefixes (chainparams.cpp).
 type Net struct {
 	Name       string
-	PubKey     byte   // P2PKH address version
-	Script     byte   // P2SH address version
-	ScriptAlt  byte   // older P2SH version still accepted (Litecoin "3..."), 0 = none
-	HRP        string // bech32 prefix for segwit addresses (send only), "" = none
-	CashAddr   string // CashAddr prefix (Bitcoin Cash): addresses are shown in that form
-	Alphabet   string // base58 alphabet ("" = Bitcoin's; XRP has its own)
-	NoScript   bool   // the chain has no script addresses (XRP accounts)
-	Passphrase string // Stellar network passphrase
-	Starts     string // what its addresses start with (for messages)
+	PubKey     byte     // P2PKH address version
+	Script     byte     // P2SH address version
+	ScriptAlt  byte     // older P2SH version still accepted (Litecoin "3..."), 0 = none
+	HRP        string   // bech32 prefix for segwit addresses (send only), "" = none
+	CashAddr   string   // CashAddr prefix (Bitcoin Cash): addresses are shown in that form
+	Alphabet   string   // base58 alphabet ("" = Bitcoin's; XRP has its own)
+	NoScript   bool     // the chain has no script addresses (XRP accounts)
+	Passphrase string   // Stellar network passphrase
+	ChainID    uint64   // Base (EVM) chain id
+	Token      string   // Base: the ERC-20 contract (USDC), "" for ETH
+	HTLC       string   // Base: the swap contract ("" until deployed)
+	RPC        []string // Base: default public JSON-RPC servers
+	Starts     string   // what its addresses start with (for messages)
 	Chain      *Chain
 }
 
@@ -161,6 +165,9 @@ func (n *Net) wrong() error {
 // Decode parses an address of this network.
 func (n *Net) Decode(s string) (Address, error) {
 	s = strings.TrimSpace(s)
+	if n.ChainID != 0 {
+		return Address{}, errors.New("internal: Base addresses are read with ParseEVMAddress")
+	}
 	if n.Passphrase != "" { // Stellar keys are not hashes: see DecodeXLMAddress
 		return Address{}, errors.New("internal: Stellar addresses are read with DecodeXLMAddress")
 	}
