@@ -329,9 +329,23 @@ func (e *Engine) boardStart(t *board.Take) {
 		reject("the purchase is not signed by the buyer")
 		return
 	}
-	if signer, err := altcoin.RecoverEVMSigner(altcoin.EIP191Hash([]byte(board.TakeText(t.OfferID, t.Vyrn, t.CoinAmt, t.Coin, t.BuyerV, buyer.String(), t.SignedAt))), sig); err != nil || signer != buyer {
-		reject("the purchase is not signed by the buyer")
-		return
+	msgHash := altcoin.EIP191Hash([]byte(board.TakeText(t.OfferID, t.Vyrn, t.CoinAmt, t.Coin, t.BuyerV, buyer.String(), t.SignedAt)))
+	if !altcoin.IsECDSAFrom(buyer, msgHash, sig) {
+		// a smart wallet: ERC-1271 / ERC-6492, checked on Base
+		a := e.alts[t.Coin]
+		if a == nil || a.Base == nil {
+			reject("the purchase is not signed by the buyer")
+			return
+		}
+		ok, err := a.Base.RPC.VerifyWalletSig(buyer, msgHash, sig)
+		if err != nil {
+			e.log.Warn("swap board: cannot check a buyer's signature now; will retry", "err", err)
+			return // not refused: looked at again next poll
+		}
+		if !ok {
+			reject("the purchase is not signed by the buyer")
+			return
+		}
 	}
 	if now := e.Now().Unix(); t.SignedAt < now-3600 || t.SignedAt > now+300 {
 		reject("the purchase request is too old")

@@ -3,6 +3,7 @@ package basetest
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"math/big"
 	"testing"
 	"time"
@@ -294,5 +295,44 @@ func TestHTLCCodeCheck(t *testing.T) {
 	}
 	if altcoin.VerifyHTLCCode(tok, w.c.USDC) == nil || altcoin.VerifyHTLCCode(nil, w.c.USDC) == nil {
 		t.Fatal("accepted another contract / no contract")
+	}
+}
+
+// The swap page appends Base's builder-code suffix (ERC-8021) to its
+// transactions' calldata; the contract and the token must ignore it.
+func TestBuilderCodeSuffixIgnored(t *testing.T) {
+	w := newWorld(t)
+	suffix, _ := hex.DecodeString("62635f313077736f3167350b0080218021802180218021802180218021")
+	with := func(d []byte) []byte { return append(append([]byte(nil), d...), suffix...) }
+	secret := sha256.Sum256([]byte("builder"))
+	hash := sha256.Sum256(secret[:])
+	amt := big.NewInt(25_000_000)
+	exp := uint64(w.now.Unix() + 7200)
+	if r := w.send(w.alice, w.c.USDC, new(big.Int), with(altcoin.ERC20ApproveData(w.c.HTLC, amt))); !r.Success {
+		t.Fatal("approve with suffix failed")
+	}
+	if r := w.send(w.alice, w.c.HTLC, new(big.Int), with(altcoin.HTLCLockData(w.bob.EVMAddress(), w.c.USDC, amt, hash, exp))); !r.Success {
+		t.Fatalf("lock with suffix failed: %x", r.Revert)
+	}
+	id := altcoin.BaseLockID(w.alice.EVMAddress(), w.bob.EVMAddress(), w.c.USDC, amt, hash, exp)
+	if l := w.lockOf(id); l.State != altcoin.HTLCLocked || l.Amount.Cmp(amt) != 0 || l.Expiry != exp {
+		t.Fatalf("lock: %+v", l)
+	}
+	// ETH lock and its refund, both with the suffix
+	eamt := big.NewInt(1e15)
+	if r := w.send(w.alice, w.c.HTLC, eamt, with(altcoin.HTLCLockData(w.bob.EVMAddress(), altcoin.EVMAddress{}, eamt, hash, exp))); !r.Success {
+		t.Fatalf("ETH lock with suffix failed: %x", r.Revert)
+	}
+	eid := altcoin.BaseLockID(w.alice.EVMAddress(), w.bob.EVMAddress(), altcoin.EVMAddress{}, eamt, hash, exp)
+	w.now = w.now.Add(3 * time.Hour)
+	w.c.Mine()
+	if r := w.send(w.eve, w.c.HTLC, new(big.Int), with(altcoin.HTLCRefundData(eid))); !r.Success {
+		t.Fatalf("refund with suffix failed: %x", r.Revert)
+	}
+	if l := w.lockOf(eid); l.State != altcoin.HTLCRefunded {
+		t.Fatalf("ETH lock state %d", l.State)
+	}
+	if r := w.send(w.bob, w.c.HTLC, new(big.Int), with(altcoin.HTLCClaimData(id, secret))); r.Success {
+		t.Fatal("claim after expiry succeeded")
 	}
 }

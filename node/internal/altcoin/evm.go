@@ -364,3 +364,9 @@ func (k Key) SignEIP191(msg []byte) []byte {
 	c := ecdsa.SignCompact(k.priv, h[:], false)
 	return append(append([]byte(nil), c[1:]...), c[0])
 }
+
+// SignHash signs a 32-byte hash: 65 bytes r || s || v (27/28).
+func (k Key) SignHash(h [32]byte) []byte {
+	c := ecdsa.SignCompact(k.priv, h[:], false)
+	return append(append([]byte(nil), c[1:]...), c[0])
+}

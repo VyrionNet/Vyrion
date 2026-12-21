@@ -6,8 +6,8 @@
 // against the contract it will use. Gas is only roughly accounted.
 //
 // It is not an Ethereum client: no gas schedule beyond rough costs, no
-// precompiles but SHA-256 and identity, no CREATE from contracts, no
-// DELEGATECALL or SELFDESTRUCT.
+// precompiles but ecrecover, SHA-256 and identity, no DELEGATECALL or
+// SELFDESTRUCT. CREATE and CREATE2 work (for smart-wallet factories).
 package basetest
 
 import (
@@ -116,6 +116,23 @@ func (v *vm) call(caller, to Addr, value *big.Int, input []byte, gas uint64, sta
 		return h[:], true, gas - 60
 	case Addr{19: 4}:
 		return append([]byte(nil), input...), true, gas - 15
+	case Addr{19: 1}: // ecrecover(hash, v, r, s)
+		in := make([]byte, 128)
+		copy(in, input)
+		v := new(big.Int).SetBytes(in[32:64])
+		if !v.IsUint64() || (v.Uint64() != 27 && v.Uint64() != 28) {
+			return nil, true, gas - 3000
+		}
+		var h [32]byte
+		copy(h[:], in[:32])
+		sig := append(append(append([]byte(nil), in[64:96]...), in[96:128]...), byte(v.Uint64()))
+		a, err := altcoin.RecoverEVMSigner(h, sig)
+		if err != nil {
+			return nil, true, gas - 3000
+		}
+		out := make([]byte, 32)
+		copy(out[12:], a[:])
+		return out, true, gas - 3000
 	}
 	code := v.st.get(to).code
 	if len(code) == 0 {
@@ -602,6 +619,39 @@ func (f *frame) run() (out []byte, err error) {
 			f.retData = ret
 			copy(f.mem[o:o+osz], ret)
 			f.push(bool2(ok))
+		case 0xf0, 0xf5: // CREATE, CREATE2
+			if f.static {
+				return nil, errors.New("create in a static call")
+			}
+			value := f.pop()
+			io, is := f.pop(), f.pop()
+			i, isz := f.memExpand(io, is)
+			init := append([]byte(nil), f.mem[i:i+isz]...)
+			me := v.st.get(f.addr)
+			var addr Addr
+			if op == 0xf0 {
+				addr = ContractAddress(f.addr, me.nonce)
+			} else {
+				salt := f.pop()
+				var sb [32]byte
+				salt.FillBytes(sb[:])
+				ih := altcoin.Keccak256(init)
+				h := altcoin.Keccak256(append(append(append([]byte{0xff}, f.addr[:]...), sb[:]...), ih[:]...))
+				addr = Addr(h[12:])
+			}
+			me.nonce++
+			f.use(32000)
+			gg := f.gas - f.gas/64
+			f.gas -= gg
+			out, ok, left := v.createNested(f.addr, addr, value, init, gg)
+			f.gas += left
+			if ok {
+				f.retData = nil
+				f.push(new(big.Int).SetBytes(addr[:]))
+			} else {
+				f.retData = out
+				f.push(new(big.Int))
+			}
 		case 0xf3, 0xfd: // RETURN, REVERT
 			o, s := f.memExpand(f.pop(), f.pop())
 			out := append([]byte(nil), f.mem[o:o+s]...)
@@ -638,6 +688,40 @@ func (v *vm) create(caller, addr Addr, value *big.Int, init []byte, gas uint64) 
 	v.st.get(addr).code = out
 	v.st.get(addr).nonce = 1
 	return out, true
+}
+
+// createNested runs init code from a contract (CREATE / CREATE2): its own
+// snapshot, an address that must be unused, code stored on success.
+func (v *vm) createNested(caller, addr Addr, value *big.Int, init []byte, gas uint64) ([]byte, bool, uint64) {
+	if v.depth > 64 {
+		return nil, false, gas
+	}
+	if acc := v.st.get(addr); len(acc.code) > 0 || acc.nonce > 0 {
+		return nil, false, 0
+	}
+	snap, nlogs := v.st.clone(), len(v.logs)
+	if value.Sign() > 0 {
+		from := v.st.get(caller)
+		if from.balance.Cmp(value) < 0 {
+			return nil, false, gas
+		}
+		from.balance.Sub(from.balance, value)
+		v.st.get(addr).balance.Add(v.st.get(addr).balance, value)
+	}
+	v.depth++
+	f := &frame{vm: v, code: init, addr: addr, caller: caller, value: value, gas: gas}
+	out, err := f.run()
+	v.depth--
+	if err != nil {
+		v.st, v.logs = snap, v.logs[:nlogs]
+		if errors.Is(err, errRevert) {
+			return out, false, f.gas
+		}
+		return nil, false, 0
+	}
+	acc := v.st.get(addr)
+	acc.code, acc.nonce = out, 1
+	return nil, true, f.gas
 }
 
 // ContractAddress is CREATE's address: keccak(rlp([sender, nonce]))[12:].

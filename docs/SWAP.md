@@ -303,6 +303,11 @@ Base** (Circle's native USDC) and **ETH on Base**, two ways:
      minutes to pay. Before enabling payment the board checks the VYRN lock:
      right address, amount and hash, confirmed, and lasting at least 3 hours
      past the payment's expiry; the page checks the contract and terms again.
+     Smart wallets (the Base app with a passkey, Safe, ...) sign with
+     ERC-1271, or ERC-6492 before first use; the board and the seller's
+     wallet check those on Base, read-only (`VyrionSigCheck`, never
+     deployed, run inside eth_call). From such wallets the page pays in one
+     confirmation (approve + pay, EIP-5792) when the wallet supports it.
   4. The seller's wallet claims the payment, which publishes the secret, and
      then sends the claim of the buyer's VYRN lock itself (anyone may; the
      VYRN can only go to the buyer). The page can also ask the board to send

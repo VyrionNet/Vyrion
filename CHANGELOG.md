@@ -7,6 +7,30 @@ chain rules. Every release is signed with the Vyrion release key and checked
 by the wallet before it installs (see [docs/RELEASING.md](docs/RELEASING.md)).
 Mainnet launched on 24 November 2026.
 
+## 0.23.1: optional (recommended for offer-board sellers)
+
+**Swap offer board: smart wallets (the Base app)**
+- Buyers using a smart wallet (the Base app / Coinbase Wallet with a
+  passkey, Safe and others) can now swap on vyrionnet.com/swap. Before this,
+  their signature was refused with "the signature does not match your Base
+  address".
+  - These wallets sign with ERC-1271, or ERC-6492 before they are first used.
+  - The board and the seller's wallet now check those signatures on Base,
+    read-only, with a small checker (`contrib/base/src/VyrionSigCheck.sol`).
+    It is never deployed and never sends anything.
+  - Plain signatures are still checked offline as before.
+- The swap page (separate website update) pays from smart wallets in one
+  confirmation (USDC approve and pay together, EIP-5792) when the wallet
+  supports it, and otherwise one step at a time. It recognises the payment
+  by its effect on the contract, so wallets that do not return a
+  transaction hash work too.
+- Tests: smart-wallet signatures before and after deployment, tampered and
+  wrong-owner signatures refused, on the built-in EVM and on a real EVM node
+  (anvil). Full offer-board swaps with a smart-wallet buyer, both batched
+  and one step at a time, in the Go tests and from a browser.
+- Update the node that serves the board (the VPS) and the wallets that sell
+  on it. No change to the chain rules, the swap contract or swaps by code.
+
 ## 0.23.0: optional
 
 **Atomic swaps with USDC and ETH on Base, and the swap offer board**

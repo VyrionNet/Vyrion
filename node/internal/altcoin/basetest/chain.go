@@ -64,19 +64,20 @@ type pendingTx struct {
 // Chain is the simulated network. Every transaction goes to the pool;
 // with AutoMine (the default) each one is mined in its own block at once.
 type Chain struct {
-	mu       sync.Mutex
-	ChainID  uint64
-	Now      func() time.Time
-	AutoMine bool
-	Log      bool
-	BaseFee  *big.Int
-	st       state
-	blocks   []block
-	receipts map[string]*Receipt
-	pool     map[Addr]map[uint64]pendingTx
-	Deployer Addr // funded account that deployed the contracts
-	HTLC     Addr
-	USDC     Addr
+	mu            sync.Mutex
+	ChainID       uint64
+	Now           func() time.Time
+	AutoMine      bool
+	Log           bool
+	BaseFee       *big.Int
+	st            state
+	blocks        []block
+	receipts      map[string]*Receipt
+	pool          map[Addr]map[uint64]pendingTx
+	Deployer      Addr // funded account that deployed the contracts
+	walletFactory Addr // the mock smart wallet factory, once deployed (SmartWallets)
+	HTLC          Addr
+	USDC          Addr
 }
 
 // New makes a chain with the swap contract and a test USDC deployed.
@@ -362,6 +363,17 @@ func (c *Chain) simulate(from, to Addr, value *big.Int, data []byte) ([]byte, bo
 	return out, ok, gas - left + intrinsic(data)
 }
 
+// simulateCreate runs init code on a copy of the state and returns what
+// it returns (eth_call with no "to").
+func (c *Chain) simulateCreate(from Addr, value *big.Int, init []byte) ([]byte, bool) {
+	st := c.st.clone()
+	v := c.vmAt(from, st)
+	addr := ContractAddress(from, st.get(from).nonce)
+	f := &frame{vm: v, code: init, addr: addr, caller: from, value: value, gas: 30_000_000}
+	out, err := f.run()
+	return out, err == nil
+}
+
 // ---- RLP decoding ----------------------------------------------------------------------------
 
 type rlpVal struct {
@@ -467,9 +479,12 @@ func (c *Chain) rpc(method string, params []json.RawMessage) (any, *rpcErr) {
 		if m.From != "" {
 			from, _ = parseAddr(m.From)
 		}
-		to, err := parseAddr(m.To)
-		if err != nil {
-			return Addr{}, Addr{}, nil, nil, &rpcErr{-32602, "bad to", ""}
+		var to Addr
+		if m.To != "" { // no "to": run the data as init code (eth_call only)
+			var err error
+			if to, err = parseAddr(m.To); err != nil {
+				return Addr{}, Addr{}, nil, nil, &rpcErr{-32602, "bad to", ""}
+			}
 		}
 		d := m.Data
 		if d == "" {
@@ -544,7 +559,13 @@ func (c *Chain) rpc(method string, params []json.RawMessage) (any, *rpcErr) {
 		if e != nil {
 			return nil, e
 		}
-		out, ok, _ := c.simulate(from, to, val, data)
+		var out []byte
+		var ok bool
+		if to.IsZero() {
+			out, ok = c.simulateCreate(from, val, data)
+		} else {
+			out, ok, _ = c.simulate(from, to, val, data)
+		}
 		if !ok {
 			return nil, &rpcErr{3, "execution reverted", "0x" + hex.EncodeToString(out)}
 		}

@@ -75,7 +75,13 @@ func fakeVerify(addr, sig, msg string) bool {
 	return s == sig
 }
 
-func TestBoardPurchaseEndToEnd(t *testing.T) {
+func TestBoardPurchaseEndToEnd(t *testing.T) { runBoardPurchase(t, false) }
+
+// The same with a smart-wallet buyer (like the Base app with a passkey):
+// it signs with ERC-6492 before it exists and pays through execute().
+func TestBoardPurchaseSmartWallet(t *testing.T) { runBoardPurchase(t, true) }
+
+func runBoardPurchase(t *testing.T, smart bool) {
 	now := time.Unix(1_800_000_000, 0)
 	chain := basetest.New(84532)
 	chain.Now = func() time.Time { return now }
@@ -124,11 +130,19 @@ func TestBoardPurchaseEndToEnd(t *testing.T) {
 
 	// a buyer with a Base wallet and a Vyrion address
 	bk := altcoin.KeyFromBytes(bytes.Repeat([]byte{62}, 32))
+	buyerAddr := bk.EVMAddress()
+	if smart {
+		buyerAddr = chain.SmartWalletAddr(bk.EVMAddress())
+	}
 	buyerV := "vy1buyer"
 	take := func(k altcoin.Key, vyrn, coinAmt string) (board.TakeView, error) {
 		ts := now.Unix()
-		msg := board.TakeText(p.ID, vyrn, coinAmt, "USDC", buyerV, k.EVMAddress().String(), ts)
-		req := board.TakeReq{OfferID: p.ID, Vyrn: vyrn, BuyerV: buyerV, BuyerBase: k.EVMAddress().String(), Time: ts, Sig: hex.EncodeToString(k.SignEIP191([]byte(msg)))}
+		msg := board.TakeText(p.ID, vyrn, coinAmt, "USDC", buyerV, buyerAddr.String(), ts)
+		sig := k.SignEIP191([]byte(msg))
+		if smart {
+			sig = chain.SmartWalletSign(k, altcoin.EIP191Hash([]byte(msg)))
+		}
+		req := board.TakeReq{OfferID: p.ID, Vyrn: vyrn, BuyerV: buyerV, BuyerBase: buyerAddr.String(), Time: ts, Sig: hex.EncodeToString(sig)}
 		var v board.TakeView
 		err := postJSON(bsrv.URL+"/api/v1/board/take", req, &v)
 		return v, err
@@ -136,7 +150,8 @@ func TestBoardPurchaseEndToEnd(t *testing.T) {
 	if _, err := take(bk, "40", "20"); err == nil || !strings.Contains(err.Error(), "USDC") {
 		t.Fatalf("a buyer without USDC: %v", err)
 	}
-	chain.Fund(bk.EVMAddress(), new(big.Int).Div(eth, big.NewInt(100)), big.NewInt(50_000_000)) // 0.01 ETH, 50 USDC
+	chain.Fund(buyerAddr, new(big.Int).Div(eth, big.NewInt(100)), big.NewInt(50_000_000)) // 0.01 ETH, 50 USDC
+	chain.Fund(bk.EVMAddress(), new(big.Int).Div(eth, big.NewInt(100)), nil)              // gas for the key
 	if _, err := take(bk, "40", "21"); err == nil || !strings.Contains(err.Error(), "signature") {
 		t.Fatalf("a take signed for another amount: %v", err)
 	}
@@ -166,13 +181,31 @@ func TestBoardPurchaseEndToEnd(t *testing.T) {
 	amt, _ := new(big.Int).SetString(v.BaseAmount, 10)
 	h, _ := hex.DecodeString(v.Hash)
 	seller, _ := altcoin.ParseEVMAddress(v.MakerBase)
-	send := func(to altcoin.EVMAddress, data []byte) {
+	sendRaw := func(to altcoin.EVMAddress, data []byte) {
 		n, _ := rpc.Nonce(bk.EVMAddress(), "pending")
-		tx := &altcoin.EVMTx{ChainID: 84532, Nonce: n, TipCap: big.NewInt(1e6), FeeCap: big.NewInt(1e9), Gas: 300_000, To: to, Value: new(big.Int), Data: data}
+		tx := &altcoin.EVMTx{ChainID: 84532, Nonce: n, TipCap: big.NewInt(1e6), FeeCap: big.NewInt(1e9), Gas: 900_000, To: to, Value: new(big.Int), Data: data}
 		tx.Sign(bk)
-		if _, err := chain.Submit(tx.Raw()); err != nil {
+		h, err := chain.Submit(tx.Raw())
+		if err != nil {
 			t.Fatal(err)
 		}
+		if r := chain.Receipt(h); r == nil || !r.Success {
+			t.Fatalf("buyer's transaction failed: %+v", r)
+		}
+	}
+	send := func(to altcoin.EVMAddress, data []byte) {
+		if !smart {
+			sendRaw(to, data)
+			return
+		}
+		if !chain.SmartWalletDeployed(buyerAddr) { // the first transaction deploys the wallet
+			sendRaw(chain.SmartWallets(), altcoin.ABICall("createAccount(address)", bk.EVMAddress()))
+		}
+		exec := altcoin.Selector("execute(address,uint256,bytes)")
+		call := append(exec[:], altcoin.ABIEncode(to, big.NewInt(0), big.NewInt(96), big.NewInt(int64(len(data))))...)
+		call = append(call, data...)
+		call = append(call, make([]byte, (32-len(data)%32)%32)...)
+		sendRaw(buyerAddr, call)
 	}
 	send(chain.USDC, altcoin.ERC20ApproveData(chain.HTLC, amt))
 	send(chain.HTLC, altcoin.HTLCLockData(seller, chain.USDC, amt, [32]byte(h), uint64(v.BaseExpiry)))

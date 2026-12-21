@@ -596,9 +596,22 @@ func (b *Board) NewTake(r TakeReq, ip string) (*Take, error) {
 	if err != nil {
 		return nil, errors.New("bad signature")
 	}
-	signer, err := altcoin.RecoverEVMSigner(altcoin.EIP191Hash([]byte(msg)), sig)
-	if err != nil || signer != buyer {
-		return nil, errors.New("the signature does not match your Base address")
+	if len(sig) > altcoin.MaxWalletSig {
+		return nil, errors.New("bad signature")
+	}
+	hash := altcoin.EIP191Hash([]byte(msg))
+	if !altcoin.IsECDSAFrom(buyer, hash, sig) {
+		// a smart wallet (the Base app with a passkey, Safe, ...): checked on Base
+		ok := false
+		if b.Base != nil {
+			var verr error
+			if ok, verr = b.Base.VerifyWalletSig(buyer, hash, sig); verr != nil {
+				return nil, errors.New("could not check your wallet's signature on Base right now; try again in a minute")
+			}
+		}
+		if !ok {
+			return nil, errors.New("the signature does not match your Base address")
+		}
 	}
 	// can they pay? (checked again by the seller's wallet)
 	if b.Base != nil {

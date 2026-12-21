@@ -25,3 +25,12 @@ cast send --rpc-url $RPC --private-key 0x$DEPLOYER $TADDR --value 0.05ether >/de
 cd ../..
 BASE_TEST_RPC=$RPC BASE_TEST_HTLC=$HTLC BASE_TEST_USDC=$TOKEN BASE_TEST_MAKER_KEY=$MAKER BASE_TEST_TAKER_KEY=$TAKER \
   go test -count=1 -run TestBaseOnRealNode -v ./internal/swap/ 2>&1 | grep -v INFO
+# smart-wallet signatures (ERC-1271 / ERC-6492) through the deployless checker
+cd contrib/base
+FACTORY=$(forge create test/MockSmartWallet.sol:MockSmartWalletFactory --rpc-url $RPC --private-key 0x$DEPLOYER --broadcast 2>/dev/null | awk '/Deployed to:/{print $3}')
+OWNER=00000000000000000000000000000000000000000000000000000000000c0ffe
+cast send --rpc-url $RPC --private-key 0x$DEPLOYER $(cast wallet address --private-key 0x$OWNER) --value 0.05ether >/dev/null
+echo "wallet factory $FACTORY"
+cd ../..
+BASE_TEST_RPC=$RPC BASE_TEST_WALLET_FACTORY=$FACTORY BASE_TEST_WALLET_OWNER_KEY=$OWNER \
+  go test -count=1 -run TestSigCheckOnRealNode -v ./internal/altcoin/basetest/

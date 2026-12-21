@@ -26,3 +26,14 @@ code in a small built-in EVM, and the wallet's swap tests run against it.
 ## Deploy
 
 See docs/BASE-DEPLOY.md.
+
+## VyrionSigCheck (signature checker, never deployed)
+
+`src/VyrionSigCheck.sol` checks a wallet's personal_sign signature: plain
+ECDSA, ERC-1271 (deployed smart wallets such as the Base app's) and
+ERC-6492 (smart wallets not deployed yet). The offer board and the seller's
+wallet run its init code inside `eth_call` (no `to`), so it never exists on
+chain and can change nothing. The compiled init code is in
+`internal/altcoin/sigcheck_contract.json` (solc 0.8.24, optimizer 200 runs,
+cancun, no metadata hash). `test/MockSmartWallet.sol` is a test smart wallet
+and factory; `anvil-check.sh` checks both on a real EVM node.
