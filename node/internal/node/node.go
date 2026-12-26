@@ -30,7 +30,7 @@ import (
 )
 
 // Version is set at build time (-X …/internal/node.Version=…); this is the default.
-var Version = "0.23.2"
+var Version = "0.23.3"
 
 const (
 	ProtocolVersion  = 5

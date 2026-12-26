@@ -2,6 +2,7 @@ package blockchain
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +65,30 @@ func TestLockSettlementFeeCap(t *testing.T) {
 	// Tiny lock: the cap never falls below twice the relay floor.
 	if c := LockSpendFeeCap(8000, MinLockAmount, MinRelayFeeRate); c < 2*8000*MinRelayFeeRate {
 		t.Fatalf("cap %d below the relay floor", c)
+	}
+}
+
+// A block that disagrees with a checkpoint is refused; the mainnet ones parse.
+func TestCheckpoints(t *testing.T) {
+	if len(Mainnet.Checkpoints) != 4 || Mainnet.Checkpoints[40_000].String() != "6400fe6a6179196d4395c295f6afbc3762e19e824fe75aa430f713790ebbaedf" {
+		t.Fatal("mainnet checkpoints")
+	}
+	p := *Regtest
+	p.Checkpoints = map[uint64]Hash{3: DoubleSHA([]byte("not the real block"))}
+	c, err := Open(&p, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp := NewMempool(c)
+	for i := 0; i < 2; i++ {
+		if _, err := c.ProcessBlock(c.MineBlock(aliceA, mp, 1<<24).Bytes()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.ProcessBlock(c.MineBlock(aliceA, mp, 1<<24).Bytes()); err == nil || !strings.Contains(err.Error(), "checkpoint") {
+		t.Fatalf("block 3 against a checkpoint: %v", err)
+	}
+	if c.Height() != 2 {
+		t.Fatal("chain moved past a failed checkpoint")
 	}
 }

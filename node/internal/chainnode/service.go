@@ -73,6 +73,9 @@ type Service struct {
 	// network, or regtest). Otherwise mining waits until the node has reached
 	// the network and caught up, so nobody mines a separate chain by accident.
 	MineOffline bool
+	// WalletNotify / BlockNotify: commands run on wallet transactions and
+	// new best blocks ("%s" = txid / block hash; see notify.go).
+	WalletNotify, BlockNotify string
 	// IsSeed is set when this node is one of the network's built-in seeds:
 	// it may mine with no peers (it is where everybody else connects).
 	IsSeed atomic.Bool
@@ -573,6 +576,7 @@ func (s *Service) kick() {
 
 // Run syncs with peers until ctx ends.
 func (s *Service) Run(ctx context.Context) {
+	go s.notifyLoop(ctx)
 	t := time.NewTicker(syncEvery)
 	defer t.Stop()
 	s.syncAll(ctx)

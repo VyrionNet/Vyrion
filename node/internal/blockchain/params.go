@@ -183,6 +183,14 @@ var (
 		GenesisTime:         1795478400, GenesisBits: 0x1e0fffff, GenesisNonce: 2981425, // 2026-11-24 00:00 UTC
 		GenesisMessage: "Vyrion 2026-11-24: AI agents that live on-chain. No premine.",
 		EpochBlocks:    60,
+		// Checkpoints (0.23.3): blocks of the live chain; a fork that
+		// disagrees with one of them is refused.
+		Checkpoints: map[uint64]Hash{
+			10_000: mustHash("709e1813d55cef4be485b6b95f442741dd2005c71972417ceb8d250d6d1b7c1a"),
+			20_000: mustHash("e3e9728537d88d318cd8ba7a3eaa98ab45dd70405be80b84cddc434c11cc8ccb"),
+			30_000: mustHash("fb1b398ebde7b28c93c503b8a5690681e8b04a50aeee7aaf4e6451894a406368"),
+			40_000: mustHash("6400fe6a6179196d4395c295f6afbc3762e19e824fe75aa430f713790ebbaedf"),
+		},
 	}
 	// Testnet: public test network; coins have no value.
 	Testnet = &Params{
@@ -258,3 +266,11 @@ func ParamsFor(name string) (*Params, error) {
 // PQHeight: optional SLH-DSA signatures and the quantum switch (0.21.0),
 // 7 = hash locks from LockHeight (0.22.0).
 const ConsensusVersion = 7
+
+func mustHash(s string) Hash {
+	h, err := ParseHash(s)
+	if err != nil {
+		panic("bad checkpoint " + s)
+	}
+	return h
+}

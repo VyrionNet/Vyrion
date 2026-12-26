@@ -90,7 +90,7 @@ func run(args []string) (retErr error) {
 		"epochsecs", "samplerate", "spotchecks", "chain", "dfxcanister", "dfxnetwork", "dfxidentity",
 		"logfile", "printtoconsole", "network", "testnet", "regtest", "stratum", "stratumbind", "stratumport",
 		"stratumdiff", "pool", "poolport", "poolfee", "poolfeeaddress", "poolminpayout", "poolpayinterval", "gen", "genproclimit", "mineaddress", "upnp", "natpmp", "relay", "relayserve", "relaymax",
-		"minrelaytxfee", "paytxfee", "lockmaxamount", "dogeapi", "dogeapitoken", "swaptimescale", "seeds", "seednode", "dnsseed", "mineoffline", "updatecheck", "autoupdate", "updateurl", "gpumine", "gpu", "gpudevices", "gpuintensity", "gpuallowcpu", "explorer", "explorerbind"} {
+		"minrelaytxfee", "paytxfee", "lockmaxamount", "dogeapi", "dogeapitoken", "swaptimescale", "seeds", "seednode", "dnsseed", "mineoffline", "updatecheck", "autoupdate", "updateurl", "gpumine", "gpu", "gpudevices", "gpuintensity", "gpuallowcpu", "explorer", "explorerbind", "walletnotify", "blocknotify", "p2pinfer"} {
 		key := k
 		fs.Func(key, "see vyrion.conf.example", func(v string) error { return sets.Set(key + "=" + v) })
 	}
@@ -299,6 +299,7 @@ func run(args []string) (retErr error) {
 	wallet.DualPolicy.Store(&dualPolicy)
 	svc.Self = cfg.ExternalURL
 	svc.MineOffline = cfg.MineOffline
+	svc.WalletNotify, svc.BlockNotify = cfg.WalletNotify, cfg.BlockNotify
 	svc.Version = node.Version
 	isSeedHost := func(host string) bool {
 		for _, seed := range params.Seeds {

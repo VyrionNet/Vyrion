@@ -7,6 +7,26 @@ chain rules. Every release is signed with the Vyrion release key and checked
 by the wallet before it installs (see [docs/RELEASING.md](docs/RELEASING.md)).
 Mainnet launched on 24 November 2026.
 
+## 0.23.3: optional (recommended for exchanges and pools)
+
+Exchange tools and checkpoints. No change to the chain rules.
+
+- **`listsinceblock`** ( "blockhash" target_confirmations include_watchonly
+  include_removed ), as in bitcoind: wallet transactions in blocks after
+  the given block plus pending ones, `lastblock` for the next call, and
+  after a reorganization the transactions that left the chain (`removed`).
+- **`walletnotify=` / `blocknotify=`** (conf or flags): run a command with
+  the txid when a wallet transaction is first seen and when it first
+  confirms, and with the block hash on each new best block.
+- **Raw transfers and offline signing:** `createrawtransaction from to
+  amount ( memo nonce fee )`, `signrawtransactionwithwallet hex ( from )`
+  (alias `signrawtransaction`), and `vyrion-cli -wallet FILE -network main
+  signoffline hex [from]`, which signs with a wallet file on a machine with
+  no node or network. Broadcast with `sendrawtransaction`.
+- **Checkpoints** at blocks 10,000, 20,000, 30,000 and 40,000 of mainnet.
+- Docs: one consistent confirmation advice (by value; 120 as a single
+  setting), README network list.
+
 ## 0.23.2: optional (recommended for everyone)
 
 Security and stability improvements across the node, wallet, swaps and

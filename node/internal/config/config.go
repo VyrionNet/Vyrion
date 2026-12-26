@@ -109,6 +109,8 @@ type Config struct {
 	// Fees (VYRN per kB, like bitcoind)
 	MinRelayTxFee float64 // lowest fee rate this node relays and mines
 	PayTxFee      float64 // wallet fee rate (0 = automatic estimate)
+	WalletNotify  string  // command run for each new or newly confirmed wallet tx (%s = txid)
+	BlockNotify   string  // command run when the best block changes (%s = block hash)
 
 	// LockMaxAmount: the wallet's cap on one hash lock in VYRN (0 = 1,000).
 	LockMaxAmount float64
@@ -384,6 +386,10 @@ func (c *Config) Set(k, v string) error {
 		c.RelayMax, err = strconv.Atoi(v)
 	case "minrelaytxfee":
 		c.MinRelayTxFee, err = strconv.ParseFloat(v, 64)
+	case "walletnotify":
+		c.WalletNotify = v
+	case "blocknotify":
+		c.BlockNotify = v
 	case "paytxfee":
 		c.PayTxFee, err = strconv.ParseFloat(v, 64)
 	case "dogeapi":

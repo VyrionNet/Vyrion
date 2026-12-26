@@ -1086,6 +1086,7 @@ func mustHex20(s string) [20]byte {
 func (s *Service) walletMethods(add func(name, help string, fn func(p []json.RawMessage) (any, error)), W func() *wallet.Wallet) {
 	s.walletLockMethods(add, W)
 	s.walletSwapMethods(add, W)
+	s.walletRawMethods(add, W)
 	add("getbalance", "Spendable VYRN (confirmed, mature, minus pending sends).", func(p []json.RawMessage) (any, error) {
 		return FormatAmount(s.walletBalanceOf(W()).Spendable), nil
 	})

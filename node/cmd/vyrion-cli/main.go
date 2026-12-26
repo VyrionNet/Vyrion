@@ -1,6 +1,7 @@
 // vyrion-cli — command-line RPC client for vyriond (bitcoin-cli style).
 //
 //	vyrion-cli [-datadir DIR] [-rpcport N] [-rpcuser U -rpcpassword P] <method> [params...]
+//	vyrion-cli -wallet FILE [-network main] signoffline <hex> [from]   (offline signer, no node)
 //
 // Params that parse as JSON (numbers, true/false, objects) are sent as JSON;
 // anything else is sent as a string.
@@ -50,12 +51,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	port := fs.Int("rpcport", def.RPCPort, "RPC port")
 	user := fs.String("rpcuser", "", "RPC user (default: cookie)")
 	pass := fs.String("rpcpassword", "", "RPC password (default: cookie)")
+	walletFile := fs.String("wallet", "", "wallet file for signoffline (no node needed)")
+	network := fs.String("network", def.Network, "network for signoffline (main|test|regtest)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() == 0 {
 		fmt.Fprintln(stderr, "usage: vyrion-cli [options] <method> [params...]   (try: vyrion-cli help)")
 		return 2
+	}
+	if fs.Arg(0) == "signoffline" {
+		return signOffline(*walletFile, *network, fs.Args()[1:], os.Stdin, stdout, stderr)
 	}
 	u, p := *user, *pass
 	if p == "" {

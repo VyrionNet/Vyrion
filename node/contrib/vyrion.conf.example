@@ -120,6 +120,13 @@ paytxfee=0
 # VYRN unless createlock is given allow_large=true (0 = default 1000):
 #lockmaxamount=1000
 
+# ---- Notifications (exchanges, pools) ------------------------------------------------
+# Run a command when a wallet transaction is first seen and again when it is
+# first confirmed (%s = txid), and when the best block changes (%s = block
+# hash). Commands run through the system shell. Pair with listsinceblock.
+#walletnotify=/usr/local/bin/on-vyrion-tx.sh %s
+#blocknotify=/usr/local/bin/on-vyrion-block.sh %s
+
 # Atomic swaps with Dogecoin, Litecoin and Dash (Wallet -> Atomic Swap). The
 # wallet uses a public data service for each coin; it signs locally and checks
 # everything it is shown. Default: BlockCypher (free tier ~100 requests/hour,

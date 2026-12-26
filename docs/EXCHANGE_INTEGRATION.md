@@ -22,7 +22,8 @@ Keep RPC on localhost or a private network. Data: `blocks-main-<id>/`, `wallet.d
 | Ticker / decimals | VYRN / 8 (1 VYRN = 100,000,000 base units) |
 | Address format | Base58Check, version byte 70 → starts with `V` (testnet `t`) |
 | Block time | 60 s |
-| Recommended confirmations | 30 deposits (about 30 minutes); mined coins mature after 100 blocks |
+| Recommended confirmations | By value, as the wallet itself advises: 30 up to 100 VYRN, 120 up to 1,000, 360 up to 10,000, 1,440 above. A flat 120 (about 2 hours) is a sound single setting for an exchange. Mined coins mature after 100 blocks |
+| Checkpoints | Blocks 10,000 / 20,000 / 30,000 / 40,000 are built into nodes from 0.23.3; no reorganization deeper than 100 blocks is accepted |
 | Fee | Market fee rate per byte (bitcoind style). Default relay minimum 0.0001 VYRN/kB (≈ 0.000015 VYRN for a plain transfer); `estimatesmartfee`, `settxfee`, `paytxfee=` work as in bitcoind. Not a consensus rule |
 | Memo | optional, up to 64 bytes, public |
 | Tx replay protection | network id in every tx + per-address nonce |
@@ -33,10 +34,19 @@ Keep RPC on localhost or a private network. Data: `blocks-main-<id>/`, `wallet.d
 
 1. `getnewaddress "customer-123"` → a `V…` address per customer (each has its
    own key, all derived from the wallet seed).
-2. Poll `listtransactions 1000` (category `receive`) or, per address,
-   `getaddresstxids <address>` and `gettransaction <txid>`.
-3. Credit when `confirmations >= 30`. Re-check before crediting large amounts:
-   `confirmations` drops to 0 or the tx disappears if a reorg removes it.
+2. Follow the wallet with `listsinceblock` (0.23.3+), as with bitcoind:
+   call `listsinceblock "<lastblock>" <confirmations>` and store the
+   `lastblock` it returns for the next call. It lists every wallet
+   transaction in later blocks plus the pending ones (`category` `receive`,
+   `confirmations`, `blockhash`), and after a reorganization the ones that
+   left the chain under `removed`. (`listtransactions 1000` and
+   `getaddresstxids <address>` still work.)
+3. Optional push: `walletnotify=/path/script %s` runs your script with the
+   txid when a wallet transaction is first seen and again when it first
+   confirms; `blocknotify=/path/script %s` on each new best block.
+4. Credit when `confirmations` reaches your threshold (above). Re-check
+   before crediting large amounts: `confirmations` drops to 0 or the tx
+   disappears if a reorg removes it.
 
 ## Withdrawals
 
@@ -48,6 +58,25 @@ Keep RPC on localhost or a private network. Data: `blocks-main-<id>/`, `wallet.d
   assigns consecutive nonces automatically.
 - To raise the fee of a stuck tx, resend with the same nonce and a higher fee
   (`sendrawtransaction`; replace-by-fee).
+
+## Cold storage and offline signing (0.23.3+)
+
+1. Online node: `createrawtransaction <from> <to> <amount> ( "memo" nonce fee )`
+   returns an unsigned transfer (`hex`) with the sender's next nonce and the
+   fee filled in. `from` may be any address, also one whose keys are not on
+   this node.
+2. Sign it:
+   - with the node's wallet: `signrawtransactionwithwallet <hex>` (unlocked
+     wallet), or
+   - offline, on a machine with no network and a copy of the cold wallet
+     file: `vyrion-cli -wallet /path/wallet.dat -network main signoffline <hex> <from>`.
+     It prints what it signs (network, from, to, amount, fee, nonce) on
+     stderr and the signed hex on stdout. The passphrase is read from
+     `VYRION_WALLET_PASSPHRASE` or typed in.
+3. Online node: `sendrawtransaction <signed-hex>`.
+
+Several transfers from one address can be prepared at once by passing
+consecutive `nonce` values. `decoderawtransaction <hex>` shows any of them.
 
 ## Sweeping deposits
 
@@ -106,6 +135,8 @@ A new transaction kind, `hashlock` (`lock_op` = `create`, `claim` or
 | Validate | `validateaddress <address>` |
 | Tx by id | `gettransaction <txid>`, `getrawtransaction <txid> true` |
 | Blocks | `getblockhash <height>`, `getblock <hash> 2` |
+| New deposits since last poll | `listsinceblock "<blockhash>" ( confirmations )` |
+| Unsigned / signed transfer | `createrawtransaction`, `signrawtransactionwithwallet`, `vyrion-cli ... signoffline` |
 | Broadcast signed tx | `sendrawtransaction <hex>` |
 | Supply | `getblockchaininfo` → `supply.minted` (circulating = minted; no locked allocations) |
 

@@ -473,3 +473,22 @@ func (w *Wallet) VerifyMessage(address, signature, message string) (bool, error)
 	}
 	return ed25519.Verify(ed25519.PublicKey(raw[:ed25519.PublicKeySize]), []byte(msgPrefix+message), raw[keyLen:]), nil
 }
+
+// PubFor returns the public key that spends from wallet address h (the
+// 64-byte hybrid key for a quantum-ready twin), without unlocking.
+func (w *Wallet) PubFor(h blockchain.AddrHash) ([]byte, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, e := range w.f.Addresses {
+		if a, ok := e.hash(); ok && a == h {
+			pub, _ := hex.DecodeString(e.Pub)
+			return pub, true
+		}
+		if q, ok := e.qhash(); ok && q == h {
+			pub, _ := hex.DecodeString(e.Pub)
+			pq, _ := hex.DecodeString(e.PQ)
+			return blockchain.HybridPub(pub, pq), true
+		}
+	}
+	return nil, false
+}

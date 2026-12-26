@@ -30,9 +30,10 @@ almost one-to-one onto these sections.
 |---|---|
 | Node software | `vyriond` + `vyrion-cli` (Linux / macOS / Windows), bitcoind-style JSON-RPC |
 | Model | Account-based (balance + nonce per address), not UTXO |
-| Deposits | One address per customer (`getnewaddress`), confirmations via `gettransaction` / `listtransactions` |
+| Deposits | One address per customer (`getnewaddress`); follow them with `listsinceblock` (+ optional `walletnotify`/`blocknotify`) |
 | Withdrawals | `sendfrom` / `sendtoaddress`; `sendrawtransaction` for externally signed txs |
-| Recommended confirmations | 30 (~30 minutes) |
+| Recommended confirmations | 120 (~2 hours) as one setting; by value: 30 up to 100 VYRN, 120 up to 1,000, 360 up to 10,000, 1,440 above |
+| Cold storage | `createrawtransaction` → offline `vyrion-cli -wallet FILE signoffline` → `sendrawtransaction` |
 | Fee | Market fee rate per byte (default minimum ≈ 0.000015 VYRN per transfer) |
 | Memo | optional, up to 64 bytes |
 | Explorer | built into the wallet (`listblocks`, `getblock`, `getaddressinfo`); public explorer TBD |
