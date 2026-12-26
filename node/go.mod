@@ -1,6 +1,6 @@
 module github.com/vyrion-network/vyrion-node
 
-go 1.22
+go 1.24
 
 require (
 	github.com/cloudflare/circl v1.6.5

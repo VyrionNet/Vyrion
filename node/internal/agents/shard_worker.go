@@ -552,7 +552,7 @@ func (m *Manager) shardPlan(ctx context.Context, set SIASettings) error {
 	r.mu.Unlock()
 	if st == nil {
 		var err error
-		if st, err = shard.NewStore(filepath.Join(m.dataDir(), "sia-models", src.ID), src.URL, &http.Client{Timeout: 0}); err != nil {
+		if st, err = shard.NewStore(filepath.Join(m.dataDir(), "sia-models", src.ID), src.URL, m.guarded(0)); err != nil {
 			return err
 		}
 		m.shardPruneOtherModels(src.ID)

@@ -344,6 +344,11 @@ func (s *Server) Handler() http.Handler {
 		_, _ = w.Write(body)
 	})
 	mux.HandleFunc("GET /ui/backup", func(w http.ResponseWriter, r *http.Request) {
+		// only from the wallet's own page (browsers say where a request comes from)
+		if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		if !s.validSession(w, r) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return

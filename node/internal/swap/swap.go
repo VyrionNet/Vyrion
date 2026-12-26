@@ -34,6 +34,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -43,6 +44,7 @@ import (
 	"time"
 
 	"github.com/vyrion-network/vyrion-node/internal/altcoin"
+	"github.com/vyrion-network/vyrion-node/internal/blockchain"
 	"github.com/vyrion-network/vyrion-node/internal/board"
 )
 
@@ -208,10 +210,11 @@ type Swap struct {
 	OfferCode  string                `json:"offer_code,omitempty"`
 	AcceptCode string                `json:"accept_code,omitempty"`
 	// offer board purchases (see boardlink.go)
-	Board          string `json:"board_take,omitempty"`  // the board's take id
-	BoardOffer     string `json:"board_offer,omitempty"` // our published offer
-	BoardMaker     string `json:"board_maker,omitempty"` // the address that signs our updates
-	BoardSent      string `json:"board_sent,omitempty"`  // the last state reported
+	Board          string `json:"board_take,omitempty"`    // the board's take id
+	BoardOffer     string `json:"board_offer,omitempty"`   // our published offer
+	BoardMaker     string `json:"board_maker,omitempty"`   // the address that signs our updates
+	BoardLockBy    int64  `json:"board_lock_by,omitempty"` // seconds after T0 the buyer may pay (0 = board.LockBy)
+	BoardSent      string `json:"board_sent,omitempty"`    // the last state reported
 	BoardDelivered bool   `json:"board_delivered,omitempty"`
 }
 
@@ -223,7 +226,15 @@ func (s *Swap) hash() [32]byte {
 }
 func (s *Swap) initExpiry() int64 { return s.T0 + s.ILife }
 func (s *Swap) respExpiry() int64 { return s.T0 + s.RLife }
-func (s *Swap) done() bool        { return s.State == "done" }
+
+// boardPayBy is when the buyer of a board swap must have paid.
+func (s *Swap) boardPayBy() int64 {
+	if s.BoardLockBy > 0 {
+		return s.T0 + s.BoardLockBy
+	}
+	return s.T0 + int64(board.LockBy/time.Second)
+}
+func (s *Swap) done() bool { return s.State == "done" }
 
 // iLockDoge: the maker's (initiator's) lock is on the other coin.
 func (s *Swap) iLockDoge() bool { return s.Dir == DirSellDoge }
@@ -500,6 +511,9 @@ func (e *Engine) checkAmounts(c *altcoin.Chain, vyrn uint64, dg int64) error {
 	if mx := e.v.MaxLock(); vyrn > mx {
 		return fmt.Errorf("the largest swap is %s VYRN (setting lockmaxamount); split bigger trades", e.v.Format(mx))
 	}
+	if mx := e.maxConfirmable(); vyrn > mx {
+		return fmt.Errorf("the largest code swap is %s VYRN: bigger locks need more confirmations than the swap's deadlines allow; split bigger trades", e.v.Format(mx))
+	}
 	if err := c.CheckAmount(dg); err != nil {
 		return err
 	}
@@ -510,6 +524,25 @@ func (e *Engine) checkAmounts(c *altcoin.Chain, vyrn uint64, dg int64) error {
 		return fmt.Errorf("the largest swap is %s %s", altcoin.Format(c.MaxSwap), c.Ticker)
 	}
 	return nil
+}
+
+// maxConfirmable is the largest VYRN amount whose recommended confirmations
+// (one block a minute, plus a margin) fit in both waits of a code swap: the
+// taker's for the maker's lock (from the latest start to TakerLockBy) and
+// the maker's for the taker's lock (from TakerLockBy to the last safe
+// claim). Only checked with the real schedule (tests shrink time).
+func (e *Engine) maxConfirmable() uint64 {
+	if e.T != Default {
+		return math.MaxUint64
+	}
+	window := min(e.T.TakerLockBy-e.T.StartWithin, e.T.RespLife-e.T.TakerLockBy-e.T.ClaimSafety) - 30*time.Minute
+	var best uint64
+	for _, v := range []uint64{100 * blockchain.Coin, 1_000 * blockchain.Coin, 10_000 * blockchain.Coin} {
+		if time.Duration(blockchain.RecommendedConfs(v))*time.Minute <= window {
+			best = v
+		}
+	}
+	return best
 }
 
 // dogeBalance is the wallet's confirmed balance of coin a (base units).
@@ -656,6 +689,8 @@ func (e *Engine) Preview(code string) (*Swap, error) {
 	}
 	if h, err := hex.DecodeString(o.Hash); err != nil || len(h) != 32 {
 		return nil, errors.New("the offer code is damaged")
+	} else if altcoin.WeakSecretHash([32]byte(h)) {
+		return nil, errors.New("this offer uses an unsafe swap secret: do not take it")
 	}
 	if !e.v.ValidAddress(o.MakerV) {
 		return nil, errors.New("the offer has an invalid Vyrion address")
@@ -883,6 +918,12 @@ func (e *Engine) dogeDue(s *Swap) bool {
 func (e *Engine) contract(s *Swap) (altcoin.HTLC, string, error) {
 	var h altcoin.HTLC
 	h.Hash = s.hash()
+	// The funder's refund time, for every kind of contract (refundOwn waits for it).
+	if s.iLockDoge() {
+		h.LockTime = uint32(s.initExpiry())
+	} else {
+		h.LockTime = uint32(s.respExpiry())
+	}
 	if e.isBase(s) { // a lock in the Base swap contract
 		if t, err := e.baseTerms(s); err == nil {
 			in := ""
@@ -1690,7 +1731,7 @@ func (e *Engine) Deadlines(s *Swap) (makerLock, takerLock, takerBy int64) {
 		return 0, 0, 0
 	}
 	if s.Board != "" {
-		return s.initExpiry(), s.respExpiry(), s.T0 + int64(board.LockBy/time.Second)
+		return s.initExpiry(), s.respExpiry(), s.boardPayBy()
 	}
 	return s.initExpiry(), s.respExpiry(), s.T0 + int64(e.T.TakerLockBy/time.Second)
 }

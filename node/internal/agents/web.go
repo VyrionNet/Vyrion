@@ -378,28 +378,36 @@ func robotsMatch(pattern, path string) bool {
 	return globPrefix(pattern, path, anchored)
 }
 
+// globPrefix reports whether pattern p ('*' = any run) matches a prefix of
+// s (all of s when anchored). Greedy matching with one backtrack point: time
+// is linear in len(p)*len(s) at worst, whatever the pattern.
 func globPrefix(p, s string, anchored bool) bool {
-	for len(p) > 0 {
-		if p[0] == '*' {
-			for len(p) > 0 && p[0] == '*' {
-				p = p[1:]
-			}
-			if p == "" {
+	pi, si := 0, 0
+	star, mark := -1, 0
+	for {
+		if pi == len(p) {
+			if !anchored || si == len(s) {
 				return true
 			}
-			for i := 0; i <= len(s); i++ {
-				if globPrefix(p, s[i:], anchored) {
-					return true
-				}
+		} else if p[pi] == '*' {
+			for pi < len(p) && p[pi] == '*' {
+				pi++
 			}
+			if pi == len(p) {
+				return true
+			}
+			star, mark = pi, si
+			continue
+		} else if si < len(s) && p[pi] == s[si] {
+			pi, si = pi+1, si+1
+			continue
+		}
+		if star < 0 || mark >= len(s) {
 			return false
 		}
-		if s == "" || s[0] != p[0] {
-			return false
-		}
-		p, s = p[1:], s[1:]
+		mark++
+		pi, si = star, mark
 	}
-	return !anchored || s == ""
 }
 
 // ---- HTML to text -------------------------------------------------------------------

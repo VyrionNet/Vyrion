@@ -380,18 +380,33 @@ func (m *Manager) callStart(token, ref, mode string) (*callSession, string, erro
 		s.limit = time.Duration(l.MaxMins) * time.Minute
 	}
 	m.mu.Unlock()
+	started := false
 	if l.Paid {
 		if !reCallRef.MatchString(ref) {
 			return nil, "", errors.New("pay first: this line charges per minute")
 		}
+		// Reserve the reference before looking for the payment, so two
+		// requests with one reference can't both start a call; the
+		// reservation is kept for good once a call starts.
+		key := "call|" + h.ID + "|" + ref
 		m.mu.Lock()
+		_, used := m.s.Used[key]
 		for _, x := range l.Refs {
-			if x == ref {
-				m.mu.Unlock()
-				return nil, "", errors.New("that payment was already used for a call")
-			}
+			used = used || x == ref
 		}
+		if used {
+			m.mu.Unlock()
+			return nil, "", errors.New("that payment was already used for a call")
+		}
+		m.s.Used[key] = m.Now().Unix()
 		m.mu.Unlock()
+		defer func() {
+			if !started {
+				m.mu.Lock()
+				delete(m.s.Used, key)
+				m.mu.Unlock()
+			}
+		}()
 		paid := m.callPaidRef(rec.Wallet, ref)
 		if l.PerMin == 0 || paid < l.PerMin {
 			return nil, "", fmt.Errorf("payment not found yet: send at least %s VYRN with the message CALL|%s", fmtAmt(l.PerMin), ref)
@@ -420,6 +435,7 @@ func (m *Manager) callStart(token, ref, mode string) (*callSession, string, erro
 	}
 	callRT.sessions[s.id] = s
 	callRT.mu.Unlock()
+	started = true
 	m.mu.Lock()
 	v := defaultVoice()
 	if h.Voice != nil {

@@ -26,12 +26,25 @@ import (
 type BaseRPC struct {
 	Servers []string
 	HTTP    *http.Client
+	usable  []string // when set, only these servers are used (checked ones)
 	mu      sync.Mutex
 	next    int
 	id      int
 }
 
 func (b *BaseRPC) Name() string { return "Base RPC servers" }
+
+// Use limits calls to these servers (nil: all of Servers).
+func (b *BaseRPC) Use(servers []string) {
+	b.mu.Lock()
+	b.usable = append([]string(nil), servers...)
+	b.mu.Unlock()
+}
+
+// Single is a client for one of the servers only (to check each one).
+func (b *BaseRPC) Single(server string) *BaseRPC {
+	return &BaseRPC{Servers: []string{server}, HTTP: b.HTTP}
+}
 
 // RPCError is an error the node returned (a revert, a bad nonce...).
 type RPCError struct {
@@ -56,9 +69,15 @@ func (b *BaseRPC) call(method string, out any, params ...any) error {
 		params = []any{}
 	}
 	var last error
-	for try := 0; try < len(b.Servers) && try < 3; try++ {
+	b.mu.Lock()
+	servers := b.Servers
+	if len(b.usable) > 0 {
+		servers = b.usable
+	}
+	b.mu.Unlock()
+	for try := 0; try < len(servers) && try < 3; try++ {
 		b.mu.Lock()
-		srv := b.Servers[b.next%len(b.Servers)]
+		srv := servers[b.next%len(servers)]
 		b.id++
 		id := b.id
 		b.mu.Unlock()

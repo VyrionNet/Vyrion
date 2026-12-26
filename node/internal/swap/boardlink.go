@@ -15,12 +15,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/vyrion-network/vyrion-node/internal/altcoin"
+	"github.com/vyrion-network/vyrion-node/internal/blockchain"
 	"github.com/vyrion-network/vyrion-node/internal/board"
 )
 
@@ -106,11 +108,11 @@ func (e *Engine) PublishOffer(coin, price, vyrnMin, vyrnMax string, maxOpen, hou
 	if hours <= 0 {
 		hours = 72
 	}
-	mn, err := board.ParseAmount(vyrnMin, 8)
+	mn, err := vyrnAmount(vyrnMin)
 	if err != nil {
 		return nil, fmt.Errorf("minimum: %v", err)
 	}
-	mx, err := board.ParseAmount(vyrnMax, 8)
+	mx, err := vyrnAmount(vyrnMax)
 	if err != nil {
 		return nil, fmt.Errorf("maximum: %v", err)
 	}
@@ -201,13 +203,30 @@ func (e *Engine) PublishedOffers() []Published {
 	return out
 }
 
-// boardUnits converts a board coin amount to swap units.
+// vyrnAmount parses a VYRN amount from the board, refusing anything above
+// the coin supply (so it always fits in a uint64).
+func vyrnAmount(s string) (*big.Int, error) {
+	v, err := board.ParseAmount(s, 8)
+	if err != nil {
+		return nil, err
+	}
+	if !v.IsUint64() || v.Uint64() > blockchain.MaxSupply {
+		return nil, fmt.Errorf("%s VYRN is more than will ever exist", s)
+	}
+	return v, nil
+}
+
+// boardUnits converts a board coin amount to swap units (0 if it is not a
+// valid amount or too large).
 func boardUnits(amount, coin string) int64 {
 	v, err := board.ParseAmount(amount, board.CoinDecimals(coin))
-	if err != nil {
+	if err != nil || !v.IsInt64() {
 		return 0
 	}
 	if coin == "USDC" {
+		if v.Int64() > math.MaxInt64/altcoin.UnitsPerUSDCBase {
+			return 0
+		}
 		return v.Int64() * altcoin.UnitsPerUSDCBase
 	}
 	return v.Int64()
@@ -289,14 +308,14 @@ func (e *Engine) boardStart(t *board.Take) {
 		reject("the price does not match the offer")
 		return
 	}
-	v, err := board.ParseAmount(t.Vyrn, 8)
-	mn, _ := board.ParseAmount(o.VyrnMin, 8)
-	if err != nil || v.Cmp(mn) < 0 {
+	v, err := vyrnAmount(t.Vyrn)
+	mn, err2 := vyrnAmount(o.VyrnMin)
+	mx, err3 := vyrnAmount(o.VyrnMax)
+	if err != nil || err2 != nil || err3 != nil || v.Cmp(mn) < 0 {
 		reject("below the offer's minimum")
 		return
 	}
 	// what is left of the offer, counting our own swaps for it
-	mx, _ := board.ParseAmount(o.VyrnMax, 8)
 	used, open := uint64(0), 0
 	for _, s := range e.st.Swaps {
 		if s.BoardOffer == p.ID && s.Outcome != "cancelled" && s.Outcome != "refunded" {
@@ -399,8 +418,9 @@ func (e *Engine) boardStart(t *board.Take) {
 		return
 	}
 	now := e.Now().Unix()
+	payBy, rLife, iLife := board.TakeTiming(v.Uint64()) // bigger takes wait longer for confirmations
 	s := &Swap{ID: t.ID, Role: "maker", Dir: DirSellVyrn, Coin: o.Coin, Vyrn: v.Uint64(), Doge: units, Hash: hex.EncodeToString(hash[:]),
-		Created: now, Expires: now, T0: now, ILife: int64(board.InitLife / time.Second), RLife: int64(board.RespLife / time.Second),
+		Created: now, Expires: now, T0: now, ILife: int64(iLife / time.Second), RLife: int64(rLife / time.Second), BoardLockBy: int64(payBy / time.Second),
 		MakerV: refund, MakerD: o.MakerBase, TakerV: t.BuyerV, TakerD: buyer.String(), State: "init_lock",
 		Board: t.ID, BoardOffer: p.ID, BoardMaker: o.MakerV}
 	e.st.Swaps = append(e.st.Swaps, s)
@@ -446,7 +466,7 @@ func (e *Engine) boardReport(s *Swap) {
 		}
 	case s.VLockID != "":
 		u = board.Update{State: board.TakeLocked, VLock: s.VLockID, Hash: s.Hash, T0: s.T0, BaseExpiry: s.respExpiry(),
-			LockBy: s.T0 + int64(board.LockBy/time.Second)}
+			LockBy: s.boardPayBy()}
 	}
 	if u.State == "" || u.State == s.BoardSent {
 		return

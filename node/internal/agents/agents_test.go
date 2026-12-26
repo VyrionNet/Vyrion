@@ -49,11 +49,12 @@ type node struct {
 }
 
 type world struct {
-	c     *blockchain.Chain
-	mp    *blockchain.Mempool
-	now   time.Time
-	miner blockchain.AddrHash
-	clk   sync.Mutex // background goroutines read the clock while tests advance it
+	c      *blockchain.Chain
+	mp     *blockchain.Mempool
+	now    time.Time
+	miner  blockchain.AddrHash
+	clk    sync.Mutex // background goroutines read the clock while tests advance it
+	mineMu sync.Mutex
 }
 
 func (w *world) clock() time.Time        { w.clk.Lock(); defer w.clk.Unlock(); return w.now }
@@ -82,6 +83,16 @@ func (w *world) mine(t *testing.T, to blockchain.AddrHash, n int) {
 	}
 }
 
+// mineQuiet mines one block (for handlers, which have no *testing.T).
+func (w *world) mineQuiet() {
+	w.mineMu.Lock()
+	defer w.mineMu.Unlock()
+	w.advance(60 * time.Second)
+	if b := w.c.MineBlock(w.miner, w.mp, 1<<22); b != nil {
+		w.c.ProcessBlock(b.Bytes())
+	}
+}
+
 func (w *world) node(t *testing.T) *node {
 	wl, _, err := wallet.Open(t.TempDir())
 	if err != nil {
@@ -100,7 +111,14 @@ func (w *world) node(t *testing.T) *node {
 	m.Now = w.clock
 	mux := http.NewServeMux()
 	mux.Handle("/p2p/agent/", m.Handler())
-	mux.HandleFunc("POST /p2p/chain/tx", func(rw http.ResponseWriter, r *http.Request) { rw.WriteHeader(200) })
+	// A deposit is delivered to the host just before the chat request; deposits
+	// are credited only once confirmed, so the test network mines it here.
+	mux.HandleFunc("POST /p2p/chain/tx", func(rw http.ResponseWriter, r *http.Request) {
+		if w.mp.Size() > 0 {
+			w.mineQuiet()
+		}
+		rw.WriteHeader(200)
+	})
 	n := &node{m: m, w: wl, ai: ai, srv: httptest.NewServer(mux)}
 	t.Cleanup(n.srv.Close)
 	m.SetSelf(n.srv.URL)
@@ -175,6 +193,9 @@ func TestAgentsOnChainEndToEnd(t *testing.T) {
 	}
 	net := deposit - blockchain.SpaceDevShare(deposit)
 	depTx := w.mp.Get(mustHash(t, r.Txid))
+	if depTx == nil { // deposits are credited only once confirmed
+		depTx, _, _ = w.c.Tx(mustHash(t, r.Txid))
+	}
 	w.mine(t, w.miner, 1)
 	walletA, _ := alice.m.Get(ava.ID)
 	if walletA.Balance != fmtAmt(net) || walletA.Owed != fmtAmt(net-r.PaidUnits) || walletA.Earned != fmtAmt(r.PaidUnits) {
@@ -228,6 +249,21 @@ func TestAgentsOnChainEndToEnd(t *testing.T) {
 	if _, err := alice.m.serve(ctx, steal, "1.2.3.4"); err == nil || !strings.Contains(err.Error(), "match") {
 		t.Fatalf("stolen deposit accepted: %v", err)
 	}
+	// A deposit still in the mempool can be replaced: it is never credited.
+	pending := chatReq{Agent: ava.ID, Text: "on credit", Deposits: []string{fresh.ID().String()}, Nonce: newNonce(), Unix: w.now.Unix()}
+	pending.sign(bobKey)
+	hostCredit := func() uint64 {
+		alice.m.mu.Lock()
+		defer alice.m.mu.Unlock()
+		return alice.m.s.Agents[ava.ID].Credits[bob.w.DefaultAddress()]
+	}
+	creditBefore := hostCredit()
+	if _, err := alice.m.serve(ctx, pending, "1.2.3.4"); err == nil || !strings.Contains(err.Error(), "confirmed") {
+		t.Fatalf("unconfirmed deposit accepted: %v", err)
+	}
+	if hostCredit() != creditBefore {
+		t.Fatal("unconfirmed deposit was credited")
+	}
 	unpaid := chatReq{Agent: ava.ID, Text: "free?", Nonce: newNonce(), Unix: w.now.Unix()}
 	unpaid.sign(thief)
 	if _, err := alice.m.serve(ctx, unpaid, "1.2.3.4"); err == nil || !strings.Contains(err.Error(), "needs up to") {
@@ -264,6 +300,10 @@ func TestAgentsOnChainEndToEnd(t *testing.T) {
 
 	// Refund of unused credit, minus the network fee.
 	credit = bob.m.tabFor(t, ava.ID, bob.w.DefaultAddress())
+	if refunds, _ := bob.m.Refund(ctx, ava.ID); len(refunds) != 1 || !strings.Contains(refunds[0].Error, "confirmations") {
+		t.Fatalf("a refund right after a deposit should wait for confirmations: %+v", refunds)
+	}
+	w.mine(t, w.miner, refundDepth)
 	refunds, err := bob.m.Refund(ctx, ava.ID)
 	if err != nil || len(refunds) != 1 || refunds[0].Error != "" {
 		t.Fatalf("refund %+v %v", refunds, err)

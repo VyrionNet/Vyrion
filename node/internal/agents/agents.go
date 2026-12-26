@@ -24,6 +24,7 @@ import (
 	"github.com/vyrion-network/vyrion-node/internal/aiengine"
 	"github.com/vyrion-network/vyrion-node/internal/blockchain"
 	"github.com/vyrion-network/vyrion-node/internal/inference"
+	"github.com/vyrion-network/vyrion-node/internal/netguard"
 	"github.com/vyrion-network/vyrion-node/internal/safefile"
 	"github.com/vyrion-network/vyrion-node/internal/wallet"
 )
@@ -37,7 +38,7 @@ const (
 	DefaultActLimit = blockchain.Coin / 10 // daily budget when "let it act" is used before autonomy is set
 	minInterval     = 5 * 60
 	freeChatsPerHr  = 30
-	confirmAbove    = blockchain.Coin // payments of 1 VYRN or more must be confirmed in a block
+	refundDepth     = 6 // a refund waits until the caller's newest deposit is this many blocks deep
 )
 
 type Memory struct {
@@ -79,18 +80,19 @@ type hosted struct {
 	// MaxPrice is the owner's ceiling per 1,000 tokens for market pricing
 	// (0 or ≤ the on-chain floor = fixed price). Kept on this node.
 	MaxPrice uint64            `json:"max_price,omitempty"`
-	Credits  map[string]uint64 `json:"credits,omitempty"`  // caller address → prepaid credit
-	Docs     []Doc             `json:"docs,omitempty"`     // knowledge base (files in agents/<id>/knowledge)
-	Training *Training         `json:"training,omitempty"` // local training options
-	Privacy  *Privacy          `json:"privacy,omitempty"`  // retention and redaction (nil = defaults)
-	Learn    *LearnSetup       `json:"learn,omitempty"`    // self-learning from the internet
-	Avatar   string            `json:"avatar,omitempty"`   // sha256 of the agent's picture (avatar.png)
-	Voice    *Voice            `json:"voice,omitempty"`    // how the agent sounds when it speaks
-	Life     *LifeSettings     `json:"life,omitempty"`     // free time the owner allows
-	Journal  *Journal          `json:"journal,omitempty"`  // its own memory of its life
-	Talks    []TalkThread      `json:"talks,omitempty"`    // conversations with other agents
-	Files    *FileState        `json:"files,omitempty"`    // file exchange with other agents
-	Calls    *callBook         `json:"calls,omitempty"`    // call links and recent calls
+	Credits  map[string]uint64 `json:"credits,omitempty"`         // caller address → prepaid credit
+	DepAt    map[string]int64  `json:"deposit_heights,omitempty"` // caller address → chain height of its newest credited deposit
+	Docs     []Doc             `json:"docs,omitempty"`            // knowledge base (files in agents/<id>/knowledge)
+	Training *Training         `json:"training,omitempty"`        // local training options
+	Privacy  *Privacy          `json:"privacy,omitempty"`         // retention and redaction (nil = defaults)
+	Learn    *LearnSetup       `json:"learn,omitempty"`           // self-learning from the internet
+	Avatar   string            `json:"avatar,omitempty"`          // sha256 of the agent's picture (avatar.png)
+	Voice    *Voice            `json:"voice,omitempty"`           // how the agent sounds when it speaks
+	Life     *LifeSettings     `json:"life,omitempty"`            // free time the owner allows
+	Journal  *Journal          `json:"journal,omitempty"`         // its own memory of its life
+	Talks    []TalkThread      `json:"talks,omitempty"`           // conversations with other agents
+	Files    *FileState        `json:"files,omitempty"`           // file exchange with other agents
+	Calls    *callBook         `json:"calls,omitempty"`           // call links and recent calls
 	// HostSynced is the public address last written on-chain for this agent.
 	HostSynced string `json:"host_synced,omitempty"`
 
@@ -113,10 +115,13 @@ type store struct {
 
 // Manager hosts this node's agents.
 type Manager struct {
-	P       *blockchain.Params
-	Chain   *blockchain.Chain
-	Mempool *blockchain.Mempool
-	Submit  func(*blockchain.Tx) error // add to mempool + relay
+	// AllowPrivate lets agent, model and shard fetches reach local and LAN
+	// addresses (off by default: those URLs come from other people).
+	AllowPrivate bool
+	P            *blockchain.Params
+	Chain        *blockchain.Chain
+	Mempool      *blockchain.Mempool
+	Submit       func(*blockchain.Tx) error // add to mempool + relay
 	// CallBase returns the address callers use to reach this node, whether it
 	// is https (hands-free calls on phones) and how it is reached.
 	CallBase func(ctx context.Context) (base string, secure bool, how string)
@@ -165,9 +170,20 @@ func (m *Manager) fee(t *blockchain.Tx) uint64 {
 	return blockchain.FeeFor(t, rate)
 }
 
+// allowPrivate: regtest (tests, local networks) or the operator's choice.
+func (m *Manager) allowPrivate() bool {
+	return m.AllowPrivate || (m.P != nil && m.P.Name == "regtest")
+}
+
+// guarded is an HTTP client for URLs from other people (see netguard).
+func (m *Manager) guarded(timeout time.Duration) *http.Client {
+	return netguard.Client(timeout, m.allowPrivate)
+}
+
 func Open(dataDir string) (*Manager, error) {
 	m := &Manager{path: filepath.Join(dataDir, FileName), Now: time.Now, freeUse: map[string][]int64{},
-		Client: &http.Client{Timeout: 4 * time.Minute}, Log: slog.Default()}
+		Log: slog.Default()}
+	m.Client = netguard.Client(4*time.Minute, m.allowPrivate)
 	m.s = store{Agents: map[string]*hosted{}, Used: map[string]int64{}}
 	b, from, err := safefile.Read(m.path, func(b []byte) error { var s store; return json.Unmarshal(b, &s) })
 	switch {

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -168,6 +169,7 @@ type tunnel struct {
 	queue    chan *pendingReq
 	inflight map[string]*pendingReq
 	lastPoll time.Time
+	ip       string // the address that registered it
 }
 
 type pendingReq struct {
@@ -236,7 +238,11 @@ type pollReq struct {
 	NoWait bool   `json:"nowait,omitempty"` // register and return at once
 }
 
-func (rl *Relay) tunnelFor(secret string, create bool) (*tunnel, string, error) {
+// tunnelsPerIP caps the tunnels one address can hold, so one client can't
+// take every slot of the relay.
+const tunnelsPerIP = 4
+
+func (rl *Relay) tunnelFor(secret string, create bool, ip string) (*tunnel, string, error) {
 	if len(secret) < 32 || len(secret) > 128 {
 		return nil, "", errors.New("bad secret")
 	}
@@ -259,7 +265,16 @@ func (rl *Relay) tunnelFor(secret string, create bool) (*tunnel, string, error) 
 		if len(rl.tunnels) >= rl.max() {
 			return nil, id, errors.New("relay full")
 		}
-		t = &tunnel{queue: make(chan *pendingReq, 32), inflight: map[string]*pendingReq{}}
+		n := 0
+		for _, o := range rl.tunnels {
+			if o.ip == ip {
+				n++
+			}
+		}
+		if n >= tunnelsPerIP {
+			return nil, id, errors.New("too many tunnels from your address")
+		}
+		t = &tunnel{queue: make(chan *pendingReq, 32), inflight: map[string]*pendingReq{}, ip: ip}
 		rl.tunnels[id] = t
 	}
 	t.lastPoll = time.Now()
@@ -273,7 +288,7 @@ func (rl *Relay) poll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "bad request"})
 		return
 	}
-	t, id, err := rl.tunnelFor(p.Secret, rl.on())
+	t, id, err := rl.tunnelFor(p.Secret, rl.on(), remoteIP(r))
 	if err != nil {
 		writeJSON(w, 503, map[string]string{"error": err.Error()})
 		return
@@ -319,7 +334,7 @@ func (rl *Relay) reply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "bad request"})
 		return
 	}
-	t, _, err := rl.tunnelFor(m.Secret, false)
+	t, _, err := rl.tunnelFor(m.Secret, false, remoteIP(r))
 	if err != nil {
 		writeJSON(w, 404, map[string]string{"error": err.Error()})
 		return
@@ -384,9 +399,7 @@ func (rl *Relay) forward(w http.ResponseWriter, r *http.Request) {
 	defer timer.Stop()
 	select {
 	case rep := <-pr.done:
-		if rep.Type != "" {
-			w.Header().Set("Content-Type", rep.Type)
-		}
+		setRelayedHeaders(w.Header(), path, rep.Type)
 		if rep.Status < 100 || rep.Status > 599 {
 			rep.Status = 502
 		}
@@ -398,6 +411,41 @@ func (rl *Relay) forward(w http.ResponseWriter, r *http.Request) {
 	case <-r.Context().Done():
 		cleanup()
 	}
+}
+
+// relayedTypes are the content types a relayed reply may carry; anything
+// else is sent as a download. Pages (text/html) only for call pages.
+var relayedTypes = map[string]bool{"application/json": true, "text/plain": true, "image/png": true, "image/jpeg": true,
+	"image/webp": true, "image/gif": true, "audio/mpeg": true, "audio/wav": true, "audio/ogg": true, "audio/webm": true,
+	"application/octet-stream": true}
+
+// callPageCSP matches the policy a node sets on its own call pages.
+const callPageCSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; media-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+
+// setRelayedHeaders sets the content type and security headers of a reply
+// served on the relay's own origin for a node behind NAT. Whatever that node
+// says, the relay decides what kind of content it serves.
+func setRelayedHeaders(h http.Header, path, typ string) {
+	mt, _, _ := mime.ParseMediaType(typ)
+	switch {
+	case mt == "text/html" && strings.HasPrefix(path, "/p2p/agent/call/"):
+		h.Set("Content-Type", "text/html; charset=utf-8")
+		h.Set("Content-Security-Policy", callPageCSP)
+	case mt == "text/html":
+		h.Set("Content-Type", "text/plain; charset=utf-8")
+	case relayedTypes[mt]:
+		h.Set("Content-Type", typ)
+	case mt == "":
+		h.Set("Content-Type", "application/octet-stream")
+	default:
+		h.Set("Content-Type", "application/octet-stream")
+	}
+	if h.Get("Content-Security-Policy") == "" {
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; sandbox")
+	}
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Frame-Options", "DENY")
 }
 
 // ---- tunnel client (nodes behind NAT) -------------------------------------------------
@@ -489,13 +537,20 @@ func (t *Tunnel) poll(ctx context.Context, c *http.Client, nowait bool) ([]Relay
 }
 
 func (t *Tunnel) serve(ctx context.Context, c *http.Client, rq RelayedRequest) {
+	defer func() { _ = recover() }() // a request from the relay must never take the node down
 	rep := RelayedReply{ID: rq.ID, Status: 502}
-	if relayAllowed(rq.Method, rq.Path) {
+	if relayAllowed(rq.Method, rq.Path) && strings.HasPrefix(rq.Path, "/") {
 		target := rq.Path
 		if rq.Query != "" {
 			target += "?" + rq.Query
 		}
-		req := httptest.NewRequest(rq.Method, target, bytes.NewReader(rq.Body)).WithContext(ctx)
+		req, err := http.NewRequestWithContext(ctx, rq.Method, target, bytes.NewReader(rq.Body))
+		if err != nil {
+			rep.Body = []byte(`{"error":"bad relayed request"}`)
+			t.reply(ctx, c, rep)
+			return
+		}
+		req.RequestURI = target
 		if rq.Type != "" {
 			req.Header.Set("Content-Type", rq.Type)
 		}
@@ -510,6 +565,10 @@ func (t *Tunnel) serve(ctx context.Context, c *http.Client, rq RelayedRequest) {
 		}
 		rep = RelayedReply{ID: rq.ID, Status: rec.Code, Type: rec.Header().Get("Content-Type"), Body: b}
 	}
+	t.reply(ctx, c, rep)
+}
+
+func (t *Tunnel) reply(ctx context.Context, c *http.Client, rep RelayedReply) {
 	body, _ := json.Marshal(replyMsg{Secret: t.Secret, Replies: []RelayedReply{rep}})
 	req, _ := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(t.Relay, "/")+"/p2p/relay/reply", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

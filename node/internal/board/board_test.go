@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/vyrion-network/vyrion-node/internal/altcoin"
+	"github.com/vyrion-network/vyrion-node/internal/blockchain"
 )
 
 func sign(addr, msg string) string {
@@ -142,6 +143,12 @@ func TestTakeAndUpdates(t *testing.T) {
 	if err := up(Update{State: TakeDone}, o.MakerV); err == nil {
 		t.Fatal("new -> done accepted")
 	}
+	zero := sha256.Sum256(make([]byte, 32)) // a secret of 32 zero bytes looks like "no secret" on Base
+	weak := locked
+	weak.Hash = hex.EncodeToString(zero[:])
+	if err := up(weak, o.MakerV); err == nil {
+		t.Fatal("a lock on the zero-secret hash was accepted")
+	}
 	if err := up(locked, o.MakerV); err != nil {
 		t.Fatal(err)
 	}
@@ -176,5 +183,25 @@ func TestTakeAndUpdates(t *testing.T) {
 	}
 	if ok, _ := b.payCheck(g, &good, now.Unix()+1800); ok {
 		t.Error("pay allowed after the deadline")
+	}
+}
+
+// Every take size can reach its recommended confirmations before the buyer's
+// time to pay runs out, and the locks keep their order and gaps.
+func TestTakeTimingFitsConfirmations(t *testing.T) {
+	for _, vyrn := range []uint64{10 * blockchain.Coin, 100 * blockchain.Coin, 101 * blockchain.Coin, 1_000 * blockchain.Coin,
+		5_000 * blockchain.Coin, 10_001 * blockchain.Coin, 100_000 * blockchain.Coin} {
+		payBy, resp, init := TakeTiming(vyrn)
+		confirm := time.Duration(blockchain.RecommendedConfs(vyrn)) * time.Minute
+		switch {
+		case confirm+5*time.Minute >= payBy:
+			t.Errorf("%d: %v of confirmations do not fit before paying by %v", vyrn, confirm, payBy)
+		case payBy < LockBy || resp < RespLife || init < InitLife:
+			t.Errorf("%d: shorter than the base schedule", vyrn)
+		case resp-payBy < 90*time.Minute:
+			t.Errorf("%d: seller has too little time to claim", vyrn)
+		case init-resp < minLockGap:
+			t.Errorf("%d: VYRN lock does not outlast the Base lock by %v", vyrn, minLockGap)
+		}
 	}
 }

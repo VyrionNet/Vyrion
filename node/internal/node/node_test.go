@@ -42,6 +42,7 @@ func newNode(t *testing.T, role, principal string, backend inference.Backend, su
 	cfg.SampleRate = 1.0
 	cfg.SpotChecks = 4
 	cfg.MaxPeers = 16
+	cfg.Network = "regtest" // test peers live on 127.0.0.1
 	store, err := work.NewStore(t.TempDir(), RetainEpochs)
 	if err != nil {
 		t.Fatal(err)
@@ -217,6 +218,10 @@ func TestPeerDiscoveryAndSignedHello(t *testing.T) {
 
 func TestNonMinerRefusesJobs(t *testing.T) {
 	v := newNode(t, "validator", "", &inference.Mock{Model: model}, nil)
+	if resp, err := http.Post(v.srv.URL+"/p2p/infer", "application/json", strings.NewReader(`{"prompt":"hi"}`)); err != nil || resp.StatusCode != 404 {
+		t.Fatalf("open inference should be off by default: %v %v", resp, err)
+	}
+	v.Cfg.P2PInfer = true
 	resp, err := http.Post(v.srv.URL+"/p2p/infer", "application/json", strings.NewReader(`{"prompt":"hi"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -269,5 +274,25 @@ func TestValidatorCatchesUpOnMissedEpochs(t *testing.T) {
 	}
 	if r, _ := v.Validated(6); verdict(r, m.ID.ID).Units != 24 {
 		t.Fatalf("epoch 6 units wrong: %+v", r)
+	}
+}
+
+// Peers told to us by other nodes must be plain public http(s) addresses.
+func TestGossipPeerValidation(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Network = "main"
+	n := &Node{Cfg: &cfg}
+	for _, s := range []string{"http://127.0.0.1:9737", "http://10.0.0.5:9737", "http://169.254.169.254:80",
+		"http://localhost:9737", "http://[::1]:9737", "file:///etc/passwd", "http://1.1.1.1:9737/p2p/x",
+		"http://1.1.1.1", "http://user@1.1.1.1:9737", "http://1.1.1.1:9737?x=1", "ftp://1.1.1.1:21"} {
+		if c, ok := n.gossipPeer(s); ok {
+			t.Errorf("%s accepted as %s", s, c)
+		}
+	}
+	if c, ok := n.gossipPeer("http://24.115.249.51:9737/"); !ok || c != "http://24.115.249.51:9737" {
+		t.Fatalf("public peer refused or not canonical: %q %v", c, ok)
+	}
+	if netGroup("http://24.115.1.2:9737") != netGroup("http://24.115.9.9:9737") || netGroup("http://24.115.1.2:9737") == netGroup("http://24.116.1.2:9737") {
+		t.Fatal("network groups")
 	}
 }

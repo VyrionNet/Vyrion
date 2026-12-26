@@ -770,10 +770,14 @@ func (c *Chain) NewTemplate(payout AddrHash, msg []byte, mp *Mempool) *Template 
 		// Drop transactions that conflict within the block (e.g. two parties
 		// acting on the same AgentSpace job): simulate, remove the offender and
 		// that sender's later transactions, repeat.
-		for len(txs) > 0 {
+		for round := 0; len(txs) > 0; round++ {
 			_, bad, err := st.simulate(c.P, txs, tip.Height+1, mtp)
 			if err == nil || bad < 0 {
 				break
+			}
+			if round >= 16 { // many conflicts: keep what is known good, stop re-checking
+				txs = txs[:bad]
+				continue
 			}
 			from := txs[bad].From()
 			kept := txs[:bad:bad]

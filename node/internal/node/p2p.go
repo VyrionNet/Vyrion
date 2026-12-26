@@ -43,6 +43,17 @@ func (n *Node) P2PHandler() http.Handler {
 		writeJSON(w, 200, urls)
 	})
 	mux.HandleFunc("POST /p2p/infer", func(w http.ResponseWriter, r *http.Request) {
+		if !n.Cfg.P2PInfer {
+			writeErr(w, 404, "open inference is off on this node (p2pinfer=1 turns it on)")
+			return
+		}
+		select { // at most two jobs at once from the network
+		case n.inferSem <- struct{}{}:
+			defer func() { <-n.inferSem }()
+		default:
+			writeErr(w, 503, "busy, retry later")
+			return
+		}
 		var req inferRequest
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxPromptBytes+4096)).Decode(&req); err != nil {
 			writeErr(w, 400, "bad request")

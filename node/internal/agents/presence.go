@@ -38,6 +38,8 @@ type Presence struct {
 var presenceMu sync.Mutex
 var presenceCache = map[string]Presence{}
 
+const maxPresence = 10_000
+
 // AgentsOnline checks agents' hosts (cached for a minute, at most 8 at a time).
 func (m *Manager) AgentsOnline(ctx context.Context, ids []string) map[string]Presence {
 	if len(ids) > 200 {
@@ -92,6 +94,16 @@ func (m *Manager) AgentsOnline(ctx context.Context, ids []string) map[string]Pre
 			}
 			p.Family = aiengine.Family(p.Model)
 			presenceMu.Lock()
+			if len(presenceCache) >= maxPresence { // bounded: drop entries older than the cache time, else all
+				for k, c := range presenceCache {
+					if now-c.Checked >= 60 {
+						delete(presenceCache, k)
+					}
+				}
+				if len(presenceCache) >= maxPresence {
+					clear(presenceCache)
+				}
+			}
 			presenceCache[id.String()] = p
 			presenceMu.Unlock()
 			mu.Lock()

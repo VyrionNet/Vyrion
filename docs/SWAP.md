@@ -62,7 +62,10 @@ Time limits, checked by both wallets:
 
 VYRN: from 1 VYRN up to `lockmaxamount` (default 1,000). Confirmations as for
 hash locks: 30 up to 100 VYRN, 120 up to 1,000, 360 up to 10,000, otherwise
-1,440.
+1,440. A swap by code is limited to 1,000 VYRN whatever `lockmaxamount` says:
+larger locks need more confirmations than its deadlines leave time for.
+Base locks count confirmations from Base's "safe" head (blocks already
+posted to Ethereum).
 
 Where the numbers come from: each coin's own node source (`chainparams.cpp`,
 `policy/policy.h`).
@@ -296,11 +299,14 @@ Base** (Circle's native USDC) and **ETH on Base**, two ways:
      Vyrion address and paying address.
   2. The seller's wallet sees the purchase within about 15 seconds and
      checks it itself (signature, amounts, that the buyer holds the coins).
-     It locks the VYRN for the buyer's Vyrion address (lifetime 6 hours).
+     It locks the VYRN for the buyer's Vyrion address.
   3. Once that lock has its confirmations, the page lets the buyer pay:
      approve (USDC) and lock in the contract, for the seller's Base address,
-     under the same hash, expiring 2 hours after the start. The buyer has 30
-     minutes to pay. Before enabling payment the board checks the VYRN lock:
+     under the same hash. Deadlines grow with the purchase, so its
+     confirmations always fit: up to 100 VYRN the buyer can pay until 1 hour
+     after the start, the payment expires after 2.5 hours and the VYRN lock
+     after 6.5 hours; up to 1,000 VYRN about 2.5 h / 4 h / 8 h (the page
+     shows the exact times). Before enabling payment the board checks the VYRN lock:
      right address, amount and hash, confirmed, and lasting at least 3 hours
      past the payment's expiry; the page checks the contract and terms again.
      Smart wallets (the Base app with a passkey, Safe, ...) sign with
@@ -312,11 +318,11 @@ Base** (Circle's native USDC) and **ETH on Base**, two ways:
      then sends the claim of the buyer's VYRN lock itself (anyone may; the
      VYRN can only go to the buyer). The page can also ask the board to send
      it, and shows the `claimlock` command for doing it by hand.
-  5. If the seller never claims, the page offers **Refund** after the 2 hours.
+  5. If the seller never claims, the page offers **Refund** once the payment expires.
 - The board (`swapboard=1` on the node that serves the explorer) holds no
   coins and no keys; it relays signed offers and purchases. Limits: one
   purchase in progress per buyer, 5 purchases per IP an hour, 10 offers per
-  seller, 500 in all; purchases are kept a day. With `swapboardclaim=1` it
+  seller, 500 in all; purchases are kept three days. With `swapboardclaim=1` it
   also sends buyers' VYRN claims from its node's wallet if a seller's wallet
   does not.
 - Settings: `swapboard`, `swapboardclaim` (board node); `swapboardurl`

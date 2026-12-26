@@ -34,7 +34,7 @@ All settings: [`contrib/vyrion.conf.example`](contrib/vyrion.conf.example).
 | Addresses | Base58Check, `V…` on mainnet, `t…` on testnet/regtest |
 | Fee | Market fee rate per byte; miners fill blocks highest rate first. Default relay minimum 0.0001 VYRN/kB (≈ 0.000015 VYRN per transfer); `estimatesmartfee`, `settxfee`; replace-by-fee |
 | Maturity | Mining rewards spendable after 100 blocks (~1 h 40 min) |
-| Networks | `main` (launch pending), `test` (default), `regtest` (instant blocks for development) |
+| Networks | `main` (default, live since 24 Nov 2026), `test` (`network=test`), `regtest` (instant blocks for development) |
 | Ports | P2P 9737, RPC 9736 (localhost), Stratum 3333 (regtest: 29737 / 29736 / 23333) |
 
 ## AI agents (on-chain) and the local AI engine
@@ -58,7 +58,10 @@ All settings: [`contrib/vyrion.conf.example`](contrib/vyrion.conf.example).
   ordinary transfer to the agent's wallet (memo `credit:<id>`) and sends a
   signed, replay-protected request to the agent's host, which holds the
   worst-case cost, charges the real token count and keeps the rest as your
-  credit. `agentrefund <id>` returns unused credit (minus the network fee).
+  credit. A deposit counts once it is in a block (about a minute); chats
+  to other nodes are always end-to-end encrypted. `agentrefund <id>`
+  returns unused credit (minus the network fee) once your newest deposit
+  has 6 confirmations.
   Hosts with no AI refuse before anything is paid. The owner cannot withdraw
   callers' credit, only earnings.
 - **Home computers behind NAT:** the node asks the router to open its port

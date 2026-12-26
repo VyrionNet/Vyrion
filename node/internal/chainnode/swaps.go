@@ -318,8 +318,9 @@ func BaseFor(network, api, contract, usdc string) (usdcConf, ethConf *swap.BaseC
 		return nil, nil, fmt.Errorf("baseusdc: %v", err)
 	}
 	rpc := &altcoin.BaseRPC{Servers: servers}
-	usdcConf = &swap.BaseConf{RPC: rpc, ChainID: n.ChainID, HTLC: htlc, Token: token, USDC: token}
-	ethConf = &swap.BaseConf{RPC: rpc, ChainID: n.ChainID, HTLC: htlc, USDC: token}
+	nonces := &swap.NonceBook{} // ETH and USDC sign with one key: one nonce sequence
+	usdcConf = &swap.BaseConf{RPC: rpc, ChainID: n.ChainID, HTLC: htlc, Token: token, USDC: token, Nonces: nonces}
+	ethConf = &swap.BaseConf{RPC: rpc, ChainID: n.ChainID, HTLC: htlc, USDC: token, Nonces: nonces}
 	return usdcConf, ethConf, nil
 }
 

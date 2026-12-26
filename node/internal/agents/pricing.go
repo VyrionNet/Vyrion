@@ -216,14 +216,16 @@ func (m *Manager) Quote(ctx context.Context, idStr string) (Quote, error) {
 // ---- deposits (host side) ----------------------------------------------------------
 
 // addDeposits credits the payer for deposit transactions it names. Each
-// deposit counts once; 1 VYRN or more must be confirmed in a block first.
+// deposit counts once, and only once it is confirmed in a block: a deposit
+// still in the mempool can be replaced, so it is never credited.
 func (m *Manager) addDeposits(id blockchain.AgentID, rec blockchain.AgentRecord, h *hosted, payer blockchain.AddrHash, txids []string) error {
 	if len(txids) > maxDeposits {
 		return serveErr{code: 400, msg: "too many deposits in one request"}
 	}
 	type dep struct {
-		id  string
-		amt uint64
+		id     string
+		amt    uint64
+		height uint64
 	}
 	var ok []dep
 	for _, s := range txids {
@@ -237,12 +239,9 @@ func (m *Manager) addDeposits(id blockchain.AgentID, rec blockchain.AgentRecord,
 		if used {
 			continue // already credited (e.g. a retried request)
 		}
-		t := m.Mempool.Get(hash)
-		confirmed := false
-		if t == nil {
-			if ct, _, found := m.Chain.Tx(hash); found {
-				t, confirmed = ct, true
-			}
+		t, loc, confirmed := m.Chain.Tx(hash)
+		if !confirmed {
+			t = m.Mempool.Get(hash)
 		}
 		if t == nil {
 			return serveErr{code: 402, msg: "deposit not seen yet", retry: true}
@@ -250,10 +249,10 @@ func (m *Manager) addDeposits(id blockchain.AgentID, rec blockchain.AgentRecord,
 		if t.Kind != blockchain.TxSpace || t.Space.Op != blockchain.SpacePay || blockchain.AgentID(t.Space.Ref) != id || t.From() != payer {
 			return serveErr{code: 402, msg: "deposit does not match this agent"}
 		}
-		if t.Amount >= confirmAbove && !confirmed {
+		if !confirmed {
 			return serveErr{code: 402, msg: "waiting for the deposit to be confirmed in a block", retry: true}
 		}
-		ok = append(ok, dep{hash.String(), t.Amount - blockchain.SpaceDevShare(t.Amount)})
+		ok = append(ok, dep{hash.String(), t.Amount - blockchain.SpaceDevShare(t.Amount), loc.Height})
 	}
 	if len(ok) == 0 {
 		return nil
@@ -270,6 +269,10 @@ func (m *Manager) addDeposits(id blockchain.AgentID, rec blockchain.AgentRecord,
 		}
 		m.s.Used[d.id] = m.Now().Unix()
 		h.Credits[who] += d.amt
+		if h.DepAt == nil {
+			h.DepAt = map[string]int64{}
+		}
+		h.DepAt[who] = max(h.DepAt[who], int64(d.height))
 	}
 	m.saveSyncLocked()
 	return nil

@@ -79,6 +79,7 @@ type fileFormat struct {
 
 type Wallet struct {
 	mu          sync.Mutex
+	secretMu    sync.Mutex // NewLockSecret: one index allocation at a time
 	path        string
 	f           fileFormat
 	pub         ed25519.PublicKey
@@ -436,6 +437,8 @@ func (w *Wallet) LockSecret(i uint32) (secret, hash [32]byte, err error) {
 // saves the counter. used reports a hash already seen (on chain), so an index
 // is never handed out twice even if the counter was lost.
 func (w *Wallet) NewLockSecret(used func(hash [32]byte) bool) (idx uint32, secret, hash [32]byte, err error) {
+	w.secretMu.Lock() // held until the counter is saved, so two callers never get one index
+	defer w.secretMu.Unlock()
 	w.mu.Lock()
 	i := w.f.SecretNext
 	w.mu.Unlock()

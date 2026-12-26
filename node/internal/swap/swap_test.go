@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/vyrion-network/vyrion-node/internal/altcoin"
+	"github.com/vyrion-network/vyrion-node/internal/blockchain"
 )
 
 // ---- fakes ----------------------------------------------------------------------
@@ -417,5 +418,33 @@ func TestOtherCoins(t *testing.T) {
 	raw, _ := json.Marshal(o)
 	if o.V != 1 || strings.Contains(string(raw), `"coin"`) || d.Coin != "" || d.Ticker() != "DOGE" {
 		t.Fatalf("Dogecoin offer is not 0.22.1-compatible: %s", raw)
+	}
+}
+
+// Code swaps refuse sizes whose recommended VYRN confirmations cannot
+// finish inside the swap's deadlines.
+func TestMaxConfirmable(t *testing.T) {
+	e := &Engine{T: Default}
+	if got := e.maxConfirmable(); got != 1_000*blockchain.Coin {
+		t.Fatalf("largest confirmable code swap %d, want 1,000 VYRN", got)
+	}
+	e.T = Default.Scaled(300)
+	if e.maxConfirmable() < 1_000_000*blockchain.Coin {
+		t.Fatal("scaled test schedules should not be capped")
+	}
+}
+
+func TestBoardAmountBounds(t *testing.T) {
+	if _, err := vyrnAmount("999999999999.99999999"); err == nil {
+		t.Fatal("an amount above the supply was accepted")
+	}
+	if v, err := vyrnAmount("1000.5"); err != nil || v.Uint64() != 100_050_000_000 {
+		t.Fatalf("1000.5 VYRN: %v %v", v, err)
+	}
+	if boardUnits("999999999999.999999", "USDC") != 0 {
+		t.Fatal("oversized USDC amount wrapped instead of being refused")
+	}
+	if boardUnits("10", "USDC") != 10*altcoin.Coin {
+		t.Fatal("10 USDC")
 	}
 }

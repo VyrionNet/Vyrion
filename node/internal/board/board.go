@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/vyrion-network/vyrion-node/internal/altcoin"
+	"github.com/vyrion-network/vyrion-node/internal/blockchain"
 )
 
 // Times for board swaps: shorter than code swaps (26 h / 12 h / 6 h) since
@@ -44,13 +45,30 @@ const (
 	// (buyers claim their VYRN after the seller claims, before the Base lock ends)
 	minLockGap = 3 * time.Hour
 
+	confMargin = 10 * time.Minute // on top of the confirmation wait: the lock reaching a block, slow blocks
+	payWindow  = 20 * time.Minute // the buyer's time to pay once the seller's lock is confirmed
+	claimRoom  = 90 * time.Minute // the seller's time to claim after the last moment the buyer may pay
+
 	maxOffers         = 500
 	maxOffersPerMaker = 10
 	maxOfferLife      = 7 * 24 * time.Hour
 	maxTakes          = 5000
-	takeTTL           = 24 * time.Hour // takes are kept this long after their last change
+	takeTTL           = 72 * time.Hour // takes are kept this long after their last change
 	newTakeTimeout    = 5 * time.Minute
 )
+
+// TakeTiming is the schedule for a take of vyrn units, counted from the
+// moment the seller starts locking: the buyer may pay until lockBy, the
+// buyer's Base lock lasts respLife and the seller's VYRN lock initLife. A
+// bigger take waits for more confirmations of the seller's lock, so its
+// deadlines move out with it; small takes keep the base schedule.
+func TakeTiming(vyrn uint64) (lockBy, respLife, initLife time.Duration) {
+	wait := time.Duration(blockchain.RecommendedConfs(vyrn))*time.Minute + confMargin
+	lockBy = max(LockBy, wait+payWindow)
+	respLife = max(RespLife, lockBy+claimRoom)
+	initLife = max(InitLife, respLife+minLockGap+time.Hour)
+	return
+}
 
 // Offer is a seller's standing offer: up to VyrnMax VYRN (at least VyrnMin
 // per take) at Price coin per VYRN, paid to MakerBase on Base.
@@ -727,6 +745,9 @@ func (b *Board) Apply(u Update) error {
 	if u.State == TakeLocked {
 		if u.VLock == "" || len(u.Hash) != 64 || u.T0 == 0 || u.BaseExpiry <= now || u.LockBy <= now {
 			return errors.New("a locked update needs the lock, hash and deadlines")
+		}
+		if h, err := hex.DecodeString(u.Hash); err != nil || len(h) != 32 || altcoin.WeakSecretHash([32]byte(h)) {
+			return errors.New("that swap hash is not usable")
 		}
 		t.VLock, t.Hash, t.T0, t.BaseExpiry, t.LockBy = u.VLock, strings.ToLower(u.Hash), u.T0, u.BaseExpiry, u.LockBy
 	}

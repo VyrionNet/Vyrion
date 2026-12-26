@@ -69,6 +69,7 @@ type Chain struct {
 	Now           func() time.Time
 	AutoMine      bool
 	Log           bool
+	NoSafeLag     bool // "safe" and "finalized" are the latest block (unit tests)
 	BaseFee       *big.Int
 	st            state
 	blocks        []block
@@ -514,6 +515,9 @@ func (c *Chain) rpc(method string, params []json.RawMessage) (any, *rpcErr) {
 			lag := 5
 			if tag == "finalized" {
 				lag = 20
+			}
+			if c.NoSafeLag {
+				lag = 0
 			}
 			return c.blockJSON(c.blocks[max(0, n-lag)]), nil
 		default:

@@ -66,7 +66,9 @@ func (b *BaseRPC) VerifyWalletSig(signer EVMAddress, hash [32]byte, sig []byte) 
 		return false, nil
 	}
 	var res string
-	call := map[string]string{"data": "0x" + hex.EncodeToString(SigCheckCall(signer, hash, sig))}
+	// a gas cap: a smart wallet that is not deployed yet is simulated
+	// through its factory, which must not run up an unbounded call
+	call := map[string]string{"data": "0x" + hex.EncodeToString(SigCheckCall(signer, hash, sig)), "gas": "0x4c4b40"} // 5,000,000
 	if err := b.call("eth_call", &res, call, "latest"); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "revert") {
 			return false, nil

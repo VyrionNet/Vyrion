@@ -11,21 +11,26 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/vyrion-network/vyrion-node/internal/config"
 	"github.com/vyrion-network/vyrion-node/internal/identity"
 	"github.com/vyrion-network/vyrion-node/internal/inference"
+	"github.com/vyrion-network/vyrion-node/internal/netguard"
 	"github.com/vyrion-network/vyrion-node/internal/reports"
 	"github.com/vyrion-network/vyrion-node/internal/wallet"
 	"github.com/vyrion-network/vyrion-node/internal/work"
 )
 
 // Version is set at build time (-X …/internal/node.Version=…); this is the default.
-var Version = "0.23.1"
+var Version = "0.23.2"
 
 const (
 	ProtocolVersion  = 5
@@ -107,6 +112,7 @@ type Node struct {
 	peers     map[string]*Peer
 	selfURLs  map[string]bool // URLs that turned out to be this node (peers gossip them back)
 	validated map[int64]*EpochResult
+	inferSem  chan struct{} // network inference jobs running
 	jobsDone  uint64
 	tokensOut uint64
 }
@@ -120,11 +126,12 @@ func New(cfg *config.Config, id *identity.Identity, backend inference.Backend, s
 		Store:     store,
 		Chain:     sub,
 		Log:       log,
-		HTTP:      &http.Client{Timeout: 2 * time.Minute},
+		HTTP:      &http.Client{Timeout: 2 * time.Minute, CheckRedirect: noRedirect},
 		Now:       time.Now,
 		started:   time.Now(),
 		peers:     map[string]*Peer{},
 		validated: map[int64]*EpochResult{},
+		inferSem:  make(chan struct{}, 2),
 	}
 	for _, u := range cfg.AddNodes {
 		n.peers[u] = &Peer{URL: u}
@@ -233,7 +240,7 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 	}
 	n.mu.RUnlock()
 
-	discovered := map[string]bool{}
+	discovered := map[string]string{} // peer -> who told us
 	for _, u := range urls {
 		var h Hello
 		err := n.getJSON(ctx, u+"/p2p/hello", &h)
@@ -272,22 +279,97 @@ func (n *Node) RefreshPeers(ctx context.Context) {
 		if err == nil && !drop {
 			var more []string
 			if n.getJSON(ctx, u+"/p2p/peers", &more) == nil {
+				taken := 0
 				for _, m := range more {
-					discovered[m] = true
+					if taken >= gossipPerSource {
+						break // one peer can't fill our table
+					}
+					if c, ok := n.gossipPeer(m); ok && discovered[c] == "" {
+						discovered[c] = u
+						taken++
+					}
 				}
 			}
 		}
 	}
 	n.mu.Lock()
+	groups := map[string]int{} // peers per network group, so one operator can't surround us
+	for u := range n.peers {
+		groups[netGroup(u)]++
+	}
 	for u := range discovered {
 		if len(n.peers) >= n.Cfg.MaxPeers {
 			break
 		}
-		if u != "" && u != n.Cfg.ExternalURL && !n.selfURLs[u] && n.peers[u] == nil {
+		g := netGroup(u)
+		if u != n.Cfg.ExternalURL && !n.selfURLs[u] && n.peers[u] == nil && groups[g] < peersPerGroup {
 			n.peers[u] = &Peer{URL: u}
+			groups[g]++
 		}
 	}
 	n.mu.Unlock()
+}
+
+const (
+	gossipPerSource = 8 // new peers taken from one peer's list per refresh
+	peersPerGroup   = 4 // peers per /16 (IPv4), /32 (IPv6) or host name
+)
+
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// gossipPeer checks a peer address another node told us about: a plain
+// http(s)://host:port with no path, and not a local or private address
+// (those only come from this node's own addnode= settings). It returns the
+// address in canonical form.
+func (n *Node) gossipPeer(raw string) (string, bool) {
+	if len(raw) > 200 {
+		return "", false
+	}
+	u, err := url.Parse(strings.TrimRight(raw, "/"))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Port() == "" {
+		return "", false
+	}
+	if p, err := strconv.Atoi(u.Port()); err != nil || p < 1 || p > 65535 {
+		return "", false
+	}
+	if n.Cfg.Network != "regtest" {
+		if netguard.CheckURL(u) != nil {
+			return "", false
+		}
+		if net.ParseIP(u.Hostname()) == nil { // a name: it must not point inside either
+			rctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ips, err := net.DefaultResolver.LookupIPAddr(rctx, u.Hostname())
+			cancel()
+			if err != nil || len(ips) == 0 {
+				return "", false
+			}
+			for _, ip := range ips {
+				if netguard.BadIP(ip.IP) {
+					return "", false
+				}
+			}
+		}
+	}
+	return u.Scheme + "://" + u.Host, true
+}
+
+// netGroup is the network a peer address belongs to.
+func netGroup(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	h := u.Hostname()
+	ip := net.ParseIP(h)
+	switch {
+	case ip == nil:
+		return strings.ToLower(h)
+	case ip.To4() != nil:
+		v4 := ip.To4()
+		return fmt.Sprintf("%d.%d", v4[0], v4[1])
+	default:
+		return fmt.Sprintf("%x", []byte(ip.To16()[:4]))
+	}
 }
 
 func contains(xs []string, x string) bool {

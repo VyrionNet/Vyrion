@@ -28,6 +28,9 @@ const (
 type Config struct {
 	DataDir string
 	Role    string // miner | validator | full
+	// P2PInfer: serve POST /p2p/infer (legacy open inference for role=miner;
+	// off unless p2pinfer=1, since anyone could make the node run its model).
+	P2PInfer bool
 
 	Listen      string   // P2P listen address
 	ExternalURL string   // how peers reach us, e.g. http://203.0.113.5:9737
@@ -228,6 +231,8 @@ func (c *Config) Set(k, v string) error {
 	switch strings.ToLower(k) {
 	case "datadir":
 		c.DataDir = v
+	case "p2pinfer":
+		c.P2PInfer = v == "1" || strings.EqualFold(v, "true")
 	case "role":
 		v = strings.ToLower(v)
 		if v != "miner" && v != "validator" && v != "full" {

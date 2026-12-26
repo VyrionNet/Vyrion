@@ -151,7 +151,7 @@ func (m *Manager) shardModel(ctx context.Context, src shard.Source) (*shard.File
 	if c.src.ID == src.ID && c.f != nil {
 		return c.f, c.fp, c.tok, nil
 	}
-	st, err := shard.NewStore(filepath.Join(m.dataDir(), "sia-models", src.ID), src.URL, &http.Client{Timeout: 2 * time.Minute})
+	st, err := shard.NewStore(filepath.Join(m.dataDir(), "sia-models", src.ID), src.URL, m.guarded(2*time.Minute))
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -1052,7 +1052,7 @@ func (m *Manager) auditLocal(ctx context.Context, rt *shardRoute, s *shardSeg, k
 	}
 	dir := filepath.Join(m.dataDir(), "sia-models", "_audit-"+randHex(4))
 	defer os.RemoveAll(dir)
-	st, err := shard.NewStore(dir, rt.src.URL, &http.Client{Timeout: 10 * time.Minute})
+	st, err := shard.NewStore(dir, rt.src.URL, m.guarded(10*time.Minute))
 	if err != nil {
 		return nil, err
 	}

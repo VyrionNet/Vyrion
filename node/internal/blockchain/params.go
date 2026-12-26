@@ -150,8 +150,7 @@ func (p *Params) Split(height uint64) (miner, dev, poi uint64) {
 }
 
 var (
-	// Mainnet: launches after the genesis block below is mined and the dev
-	// address is set. Not active yet.
+	// Mainnet: live since 24 Nov 2026 (genesis below).
 	Mainnet = &Params{
 		Name: "main", Magic: 0x56595231, AddrVersion: 70, P2PPort: 9737, RPCPort: 9736, StratumPort: 3333,
 		// Seeds: the main seed by name (vyrionnet.com, the VPS), the same

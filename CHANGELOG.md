@@ -7,6 +7,40 @@ chain rules. Every release is signed with the Vyrion release key and checked
 by the wallet before it installs (see [docs/RELEASING.md](docs/RELEASING.md)).
 Mainnet launched on 24 November 2026.
 
+## 0.23.2: optional (recommended for everyone)
+
+Security and stability improvements across the node, wallet, swaps and
+hosted agents. No change to the chain rules or the swap contract: blocks,
+balances and wallets are untouched, and nodes on 0.23.x keep working
+together.
+
+**What you may notice**
+- Paying a hosted agent: a deposit is used once it is in a block (about a
+  minute), and a refund of unused credit waits until your newest deposit
+  has 6 confirmations.
+- Chatting with an agent hosted on another node needs that node to offer an
+  encrypted chat; if it runs a very old version, ask its owner to update.
+- Offer board: bigger purchases get deadlines long enough for the
+  confirmations they need (small purchases also get a little more time to
+  pay). Swaps by code are limited to 1,000 VYRN, the size whose
+  confirmations fit the swap's deadlines; split bigger trades.
+- Base swaps count confirmations from Base's "safe" head (blocks already
+  posted to Ethereum), so a Base payment shows as confirmed a few minutes
+  later than before.
+- A claim or refund of a hash lock is relayed with a fee of at most a tenth
+  of the lock (wallets stay far below this), and only one per lock waits in
+  the mempool.
+- `p2pinfer=1` is now needed to serve the old open inference endpoint
+  (role=miner).
+
+**Under the hood**
+- Hardening of mining readiness, the mempool and block templates, peer
+  discovery, P2P intake limits, the NAT relay, outbound connections made
+  for agents and models, swap secret handling, Base RPC checks and nonces,
+  offer-board amounts, the RPC server and the wallet's lock secrets.
+- New tests for each of these. Builds now declare Go 1.24 (`go.mod`), the
+  toolchain the code already needed.
+
 ## 0.23.1: optional (recommended for offer-board sellers)
 
 **Swap offer board: smart wallets (the Base app)**

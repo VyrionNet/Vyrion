@@ -23,6 +23,7 @@ type Mempool struct {
 	txs    map[Hash]*Tx
 	added  map[Hash]time.Time
 	sender map[AddrHash][]*Tx // sorted by nonce, consecutive
+	spends map[Hash]*Tx       // hash lock id -> its one pending claim or refund
 	rate   uint64             // minimum relay fee rate (units per byte)
 }
 
@@ -41,7 +42,7 @@ func (m *Mempool) MinRate() uint64 {
 }
 
 func NewMempool(c *Chain) *Mempool {
-	m := &Mempool{c: c, txs: map[Hash]*Tx{}, added: map[Hash]time.Time{}, sender: map[AddrHash][]*Tx{}, rate: MinRelayFeeRate}
+	m := &Mempool{c: c, txs: map[Hash]*Tx{}, added: map[Hash]time.Time{}, sender: map[AddrHash][]*Tx{}, spends: map[Hash]*Tx{}, rate: MinRelayFeeRate}
 	c.OnNewTip(func(*Block) { m.Revalidate() })
 	return m
 }
@@ -54,6 +55,55 @@ func minReplaceFee(old, relayFee uint64) uint64 {
 		bump = relayFee
 	}
 	return old + bump
+}
+
+// MaxLockSpendFeeRate is the highest fee rate (units per byte) this node
+// relays or mines for a claim or refund of a hash lock, whose fee comes out
+// of the locked coins rather than the signer's balance. Relay policy, not
+// consensus.
+const MaxLockSpendFeeRate = 100 * MinRelayFeeRate
+
+// isLockSpend reports whether t is a claim or refund of a hash lock.
+func isLockSpend(t *Tx) bool { return t.Kind == TxLock && t.Lock.Op != LockCreate }
+
+// LockSpendFeeCap is the largest fee this node accepts for a claim or refund
+// of a lock holding amount, for a transaction of size bytes when the relay
+// floor is rate units per byte: a tenth of the lock at most (but never less
+// than twice the relay floor), and never above MaxLockSpendFeeRate.
+func LockSpendFeeCap(size int, amount, rate uint64) uint64 {
+	c := min(uint64(size)*MaxLockSpendFeeRate, amount/10)
+	return max(c, 2*uint64(size)*rate)
+}
+
+// forgetLocked removes t from the indexes (caller holds m.mu and fixes the
+// sender list itself).
+func (m *Mempool) forgetLocked(t *Tx) {
+	id := t.ID()
+	delete(m.txs, id)
+	delete(m.added, id)
+	if isLockSpend(t) && m.spends[t.Lock.ID] == t {
+		delete(m.spends, t.Lock.ID)
+	}
+}
+
+// dropFromLocked removes t and every later pending transaction of its sender.
+func (m *Mempool) dropFromLocked(t *Tx) {
+	a := t.From()
+	l := m.sender[a]
+	for i, p := range l {
+		if p == t {
+			for _, q := range l[i:] {
+				m.forgetLocked(q)
+			}
+			if i == 0 {
+				delete(m.sender, a)
+			} else {
+				m.sender[a] = l[:i]
+			}
+			return
+		}
+	}
+	m.forgetLocked(t)
 }
 
 // Add validates t against the tip plus this sender's pending txs.
@@ -74,9 +124,14 @@ func (m *Mempool) Add(t *Tx) error {
 			return err
 		}
 	}
+	var lockAmount uint64
 	if t.Kind == TxLock {
 		if err := m.c.LockCheck(t); err != nil {
 			return err
+		}
+		if isLockSpend(t) {
+			l, _, _, _ := m.c.Lock(t.Lock.ID)
+			lockAmount = l.Amount
 		}
 	}
 	id := t.ID()
@@ -114,19 +169,26 @@ func (m *Mempool) Add(t *Tx) error {
 	if t.Fee < relayFee {
 		return fmt.Errorf("fee too low: this node relays transactions paying at least %d units/byte (%d for this one)", m.rate, relayFee)
 	}
+	if isLockSpend(t) {
+		if limit := LockSpendFeeCap(TxSize(t), lockAmount, m.rate); t.Fee > limit {
+			return fmt.Errorf("fee too high for a lock claim or refund: this node relays at most %d for this one", limit)
+		}
+	}
 	list := m.sender[from]
 	for len(list) > 0 && list[0].Nonce < acct.Nonce { // confirmed since the last revalidation
-		old := list[0].ID()
-		delete(m.txs, old)
-		delete(m.added, old)
+		m.forgetLocked(list[0])
 		list = list[1:]
 	}
 	if len(list) > 0 && list[0].Nonce != acct.Nonce { // gap: stale chain, drop it
 		for _, p := range list {
-			delete(m.txs, p.ID())
-			delete(m.added, p.ID())
+			m.forgetLocked(p)
 		}
 		list = nil
+	}
+	if len(list) == 0 {
+		delete(m.sender, from)
+	} else {
+		m.sender[from] = list
 	}
 	if t.Nonce < acct.Nonce {
 		return fmt.Errorf("bad nonce %d (expected %d)", t.Nonce, acct.Nonce)
@@ -141,7 +203,22 @@ func (m *Mempool) Add(t *Tx) error {
 		if t.Fee < minReplaceFee(replace.Fee, relayFee) {
 			return fmt.Errorf("a transaction with this nonce is already pending (replacement needs a fee of at least %d)", minReplaceFee(replace.Fee, relayFee))
 		}
-	} else {
+	}
+	// One pending claim or refund per lock: only one can ever confirm. Another
+	// signer's settlement is replaced only by a higher fee (+10%).
+	var rival *Tx
+	if isLockSpend(t) {
+		if o := m.spends[t.Lock.ID]; o != nil && o != replace {
+			if o.From() == from {
+				return errors.New("a claim or refund of this lock is already pending from this address")
+			}
+			if t.Fee < minReplaceFee(o.Fee, relayFee) {
+				return fmt.Errorf("a claim or refund of this lock is already pending (replacement needs a fee of at least %d)", minReplaceFee(o.Fee, relayFee))
+			}
+			rival = o
+		}
+	}
+	if replace == nil {
 		if len(list) >= MaxPendingPerTx {
 			return fmt.Errorf("too many pending transactions from this address (max %d)", MaxPendingPerTx)
 		}
@@ -174,16 +251,20 @@ func (m *Mempool) Add(t *Tx) error {
 		return fmt.Errorf("insufficient funds: %d available after pending, %d needed", acct.Available()-min(acct.Available(), others), t.SenderCost())
 	}
 	if replace != nil {
-		rid := replace.ID()
-		delete(m.txs, rid)
-		delete(m.added, rid)
+		m.forgetLocked(replace)
 		list[idx] = t
 	} else {
 		list = append(list, t)
 	}
 	m.sender[from] = list
+	if rival != nil {
+		m.dropFromLocked(rival)
+	}
 	m.txs[id] = t
 	m.added[id] = m.c.Now()
+	if isLockSpend(t) {
+		m.spends[t.Lock.ID] = t
+	}
 	return nil
 }
 
@@ -209,9 +290,7 @@ func (m *Mempool) evictLocked(t *Tx, from AddrHash) bool {
 	} else {
 		m.sender[wa] = l[:len(l)-1]
 	}
-	id := worst.ID()
-	delete(m.txs, id)
-	delete(m.added, id)
+	m.forgetLocked(worst)
 	return true
 }
 
@@ -295,9 +374,7 @@ func (m *Mempool) Revalidate() {
 				out = append(out, t)
 				continue
 			}
-			id := t.ID()
-			delete(m.txs, id)
-			delete(m.added, id)
+			m.forgetLocked(t)
 		}
 		if len(out) == 0 {
 			delete(m.sender, a)
@@ -360,6 +437,7 @@ func (m *Mempool) selectFor(st *State, maxBytes int) []*Tx {
 	for a, l := range m.sender {
 		groups[a] = append([]*Tx(nil), l...)
 	}
+	rate := m.rate
 	m.mu.Unlock()
 	type cand struct {
 		from AddrHash
@@ -384,6 +462,12 @@ func (m *Mempool) selectFor(st *State, maxBytes int) []*Tx {
 			}
 			if t.Nonce != nonce || bal < t.SenderCost() {
 				break
+			}
+			if isLockSpend(t) {
+				rec := st.Locks[t.Lock.ID]
+				if rec == nil || rec.Status != LockActive || t.Fee > LockSpendFeeCap(TxSize(t), rec.Amount, rate) {
+					break
+				}
 			}
 			if t.Kind == TxAgent {
 				id, err := checkAgentOp(t, view)
@@ -410,12 +494,21 @@ func (m *Mempool) selectFor(st *State, maxBytes int) []*Tx {
 	heap.Init(h)
 	var out []*Tx
 	size := 0
+	settled := map[Hash]bool{} // locks already claimed or refunded in this block
 	for h.Len() > 0 {
 		l := heap.Pop(h).([]*Tx)
 		t := l[0]
+		if isLockSpend(t) {
+			if settled[t.Lock.ID] {
+				continue // a second settlement of one lock can't be valid; skip this sender
+			}
+		}
 		sz := TxSize(t)
 		if size+sz > maxBytes {
 			continue // too big for what's left; skip this sender
+		}
+		if isLockSpend(t) {
+			settled[t.Lock.ID] = true
 		}
 		size += sz
 		out = append(out, t)

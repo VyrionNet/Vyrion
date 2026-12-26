@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vyrion-network/vyrion-node/internal/altcoin"
 	"github.com/vyrion-network/vyrion-node/internal/blockchain"
 	"github.com/vyrion-network/vyrion-node/internal/rpc"
 	"github.com/vyrion-network/vyrion-node/internal/wallet"
@@ -36,20 +37,8 @@ const (
 )
 
 // RecommendedConfirmations is how many blocks to wait on a lock (or any
-// payment) of this size before acting on it, e.g. before releasing coins on
-// another chain. Vyrion is a young proof-of-work chain with modest hash
-// power: the more value depends on a block, the deeper it should be.
-func RecommendedConfirmations(amount uint64) uint64 {
-	switch {
-	case amount <= 100*blockchain.Coin:
-		return 30
-	case amount <= 1_000*blockchain.Coin:
-		return 120
-	case amount <= 10_000*blockchain.Coin:
-		return 360
-	}
-	return 1_440
-}
+// payment) of this size before acting on it (see blockchain.RecommendedConfs).
+func RecommendedConfirmations(amount uint64) uint64 { return blockchain.RecommendedConfs(amount) }
 
 func confAdvice(amount uint64) string {
 	n := RecommendedConfirmations(amount)
@@ -323,7 +312,7 @@ func (s *Service) createLock(wal *wallet.Wallet, p []json.RawMessage) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	if hash == sha256.Sum256(nil) || hash == ([32]byte{}) {
+	if altcoin.WeakSecretHash(hash) {
 		return nil, rpc.ParamError{Msg: "that hash is not of a real secret"}
 	}
 	var hours float64
@@ -493,6 +482,10 @@ func (s *Service) spendLock(wal *wallet.Wallet, p []json.RawMessage, op byte) (a
 	}
 	t := &blockchain.Tx{Kind: blockchain.TxLock, Chain: s.P.Magic, Nonce: s.Mempool.NextNonce(signer), Lock: lop}
 	s.signedLockFee(t, k)
+	if limit := blockchain.LockSpendFeeCap(blockchain.TxSize(t), l.Amount, s.Mempool.MinRate()); t.Fee > limit {
+		t.Fee = limit // nodes relay no more than this for a claim or refund
+		t.Sign(k)
+	}
 	if t.Fee >= l.Amount {
 		return nil, fmt.Errorf("the network fee (%s VYRN) is not less than the lock (%s VYRN)", FormatAmount(t.Fee), FormatAmount(l.Amount))
 	}

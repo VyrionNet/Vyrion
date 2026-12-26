@@ -4,6 +4,7 @@ package rpc
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -91,14 +92,23 @@ func ReadCookie(dataDir string) (user, pass string, err error) {
 	return u, p, nil
 }
 
+// MaxBatch is the most calls one JSON-RPC batch may hold.
+const MaxBatch = 1000
+
+// sameSecret compares fixed-size digests, so neither the content nor the
+// length of the expected value leaks through timing.
+func sameSecret(got, want string) bool {
+	a, b := sha256.Sum256([]byte(got)), sha256.Sum256([]byte(want))
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "JSON-RPC server handles only POST requests", http.StatusMethodNotAllowed)
 		return
 	}
 	u, p, ok := r.BasicAuth()
-	if !ok || subtle.ConstantTimeCompare([]byte(u), []byte(s.User)) != 1 ||
-		subtle.ConstantTimeCompare([]byte(p), []byte(s.Pass)) != 1 {
+	if !ok || !sameSecret(u, s.User) || !sameSecret(p, s.Pass) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="jsonrpc"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -114,6 +124,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var reqs []request
 		if err := json.Unmarshal(body, &reqs); err != nil {
 			_ = json.NewEncoder(w).Encode(response{Error: &rpcError{ErrParse, "parse error"}})
+			return
+		}
+		if len(reqs) > MaxBatch {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(response{Error: &rpcError{ErrInvalidRequest, fmt.Sprintf("a batch may hold at most %d calls", MaxBatch)}})
 			return
 		}
 		out := make([]response, len(reqs))

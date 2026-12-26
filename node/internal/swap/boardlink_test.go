@@ -84,6 +84,7 @@ func TestBoardPurchaseSmartWallet(t *testing.T) { runBoardPurchase(t, true) }
 func runBoardPurchase(t *testing.T, smart bool) {
 	now := time.Unix(1_800_000_000, 0)
 	chain := basetest.New(84532)
+	chain.NoSafeLag = true
 	chain.Now = func() time.Time { return now }
 	rpcSrv := httptest.NewServer(chain.Handler())
 	defer rpcSrv.Close()
@@ -242,6 +243,7 @@ func runBoardPurchase(t *testing.T, smart bool) {
 func TestBoardSellerChecksBuyer(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	chain := basetest.New(84532)
+	chain.NoSafeLag = true
 	chain.Now = func() time.Time { return now }
 	rpcSrv := httptest.NewServer(chain.Handler())
 	defer rpcSrv.Close()
@@ -323,6 +325,7 @@ func postJSON(url string, in, out any) error {
 func TestBoardForgedTakeRefused(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	chain := basetest.New(84532)
+	chain.NoSafeLag = true
 	chain.Now = func() time.Time { return now }
 	rpcSrv := httptest.NewServer(chain.Handler())
 	defer rpcSrv.Close()

@@ -268,17 +268,25 @@ func TestLockSameBlockAndRaces(t *testing.T) {
 	if err := f.inBlock(t, claimTx(carol, 1, lk2.ID(), s2, 50_000), claimTx(bob, 0, lk2.ID(), s2, 50_000)); err == nil {
 		t.Fatal("two claims of one lock in a block")
 	}
-	// Two claims from different signers in the mempool: the block takes one, the other is dropped.
+	// Two claims from different signers: the mempool keeps one per lock. A
+	// rival at a lower fee is refused; a rival paying 10% more replaces it.
 	c1, c2 := claimTx(carol, 1, lk2.ID(), s2, 60_000), claimTx(bob, 0, lk2.ID(), s2, 50_000)
 	if err := f.mp.Add(c1); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.mp.Add(c2); err != nil {
-		t.Fatal(err)
+	if err := f.mp.Add(c2); err == nil {
+		t.Fatal("a second, cheaper claim of one lock was accepted")
+	}
+	c3 := claimTx(bob, 0, lk2.ID(), s2, 70_000)
+	if err := f.mp.Add(c3); err != nil {
+		t.Fatalf("a claim paying 10%% more should replace the pending one: %v", err)
+	}
+	if f.mp.Get(c1.ID()) != nil {
+		t.Fatal("the outbid claim stayed in the mempool")
 	}
 	f.mine(t, aliceA, 1)
 	f.mp.Revalidate()
-	if f.mp.Get(c1.ID()) != nil || f.mp.Get(c2.ID()) != nil {
+	if f.mp.Get(c3.ID()) != nil {
 		t.Fatal("a claim of a resolved lock stayed in the mempool")
 	}
 	l, _, _, _ := f.c.Lock(lk2.ID())

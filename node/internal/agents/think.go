@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/cipher"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -600,6 +601,15 @@ func (m *Manager) ask(ctx context.Context, rec blockchain.AgentRecord, p payer, 
 		st = m.quoteLocal(local, rec, payerAddr)
 	} else if st, err = m.remoteStatus(ctx, rec, payerAddr); err != nil {
 		return ChatResult{}, err
+	} else if st.KexPub == "" {
+		// Never fall back to plain text: the key may have been stripped on the way.
+		return ChatResult{}, fmt.Errorf("%s's host did not offer an encrypted chat (it may need to update Vyrion); message not sent and nothing paid", rec.Name)
+	}
+	var hostKey *ecdh.PublicKey
+	if local == nil { // check the host's key before paying anything
+		if hostKey, err = verifyKex(rec, st); err != nil {
+			return ChatResult{}, fmt.Errorf("%s: %w; message not sent and nothing paid", rec.Name, err)
+		}
 	}
 	who := blockchain.HashPub(k.Public)
 	paying := rec.Price > 0 && who != rec.Owner && who != rec.Wallet
@@ -649,18 +659,10 @@ func (m *Manager) ask(ctx context.Context, rec blockchain.AgentRecord, p payer, 
 	// Encrypt for the agent's host (never needed on our own node).
 	var aead cipher.AEAD
 	if local == nil {
-		if st.KexPub == "" {
-			res.Encrypted = false
-		} else {
-			hostKey, kerr := verifyKex(rec, st)
-			if kerr != nil {
-				return res, fmt.Errorf("%s: %w; message not sent", rec.Name, kerr)
-			}
-			if aead, err = encryptRequest(&req, hostKey); err != nil {
-				return res, err
-			}
-			res.Encrypted = true
+		if aead, err = encryptRequest(&req, hostKey); err != nil {
+			return res, err
 		}
+		res.Encrypted = true
 	}
 	var resp chatResp
 	for attempt := 0; ; attempt++ {
@@ -1027,8 +1029,13 @@ func (m *Manager) refund(req refundReq) (RefundResult, error) {
 	payer := blockchain.HashPub(pub)
 	who := m.addr(payer)
 	m.mu.Lock()
+	if at := h.DepAt[who]; at > 0 && m.Chain.Height() < uint64(at)+refundDepth {
+		m.mu.Unlock()
+		return RefundResult{}, serveErr{code: 409, msg: fmt.Sprintf("your newest deposit needs %d confirmations before a refund; try again in a few minutes", refundDepth)}
+	}
 	amt := h.Credits[who] // holds for messages in flight are not part of it
 	delete(h.Credits, who)
+	delete(h.DepAt, who)
 	m.saveSyncLocked()
 	m.mu.Unlock()
 	restore := func() {

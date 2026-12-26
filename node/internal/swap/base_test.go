@@ -32,6 +32,7 @@ func newBaseEnv(t *testing.T, coin *altcoin.Chain) *baseEnv {
 	t.Helper()
 	v := &baseEnv{t: t, now: time.Unix(1_800_000_000, 0), chain: coin}
 	v.c = basetest.New(84532)
+	v.c.NoSafeLag = true
 	v.c.Now = func() time.Time { return v.now }
 	srv := httptest.NewServer(v.c.Handler())
 	t.Cleanup(srv.Close)
@@ -340,5 +341,49 @@ func TestBaseRefundFinishes(t *testing.T) {
 		if v.sM.Outcome != "refunded" {
 			t.Fatalf("byOther=%v: outcome %q, state %s", byOther, v.sM.Outcome, v.sM.State)
 		}
+	}
+}
+
+// Confirmations of a Base lock count from the "safe" head (posted to
+// Ethereum), not from blocks only the sequencer has made.
+func TestBaseConfsFromSafeHead(t *testing.T) {
+	v := newBaseEnv(t, altcoin.ETH)
+	v.c.NoSafeLag = false // the simulator's safe head trails by 5 blocks
+	for i := 0; i < 4 && v.sM.FundTx == ""; i++ {
+		if err := v.eM.baseFund(v.sM); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v.c.Mine()
+	if n, err := v.eM.baseConfs(v.sM, v.sM.FundTx); err != nil || n != 0 {
+		t.Fatalf("lock counted %d confirmations before the safe head reached it (%v)", n, err)
+	}
+	for i := 0; i < 6; i++ {
+		v.c.Mine()
+	}
+	if n, err := v.eM.baseConfs(v.sM, v.sM.FundTx); err != nil || n < 1 {
+		t.Fatalf("lock below the safe head not confirmed: %d %v", n, err)
+	}
+	if u, ok, err := v.eM.baseFind(v.sM); err != nil || !ok || u.Confirmations < 1 {
+		t.Fatalf("baseFind: %+v %v %v", u, ok, err)
+	}
+}
+
+// Every Base RPC server is checked, not only the first that answers: a
+// failover to a server on another chain must be refused.
+func TestBaseCheckEveryServer(t *testing.T) {
+	good := basetest.New(84532)
+	wrong := basetest.New(1) // another chain, same contract address
+	gs, ws := httptest.NewServer(good.Handler()), httptest.NewServer(wrong.Handler())
+	defer gs.Close()
+	defer ws.Close()
+	usdc := good.USDC
+	b := &BaseConf{RPC: &altcoin.BaseRPC{Servers: []string{gs.URL, ws.URL}}, ChainID: 84532, HTLC: good.HTLC, Token: usdc, USDC: usdc}
+	if err := b.check(); err == nil || !strings.Contains(err.Error(), "chain 1") {
+		t.Fatalf("a server on another chain passed the check: %v", err)
+	}
+	ok := &BaseConf{RPC: &altcoin.BaseRPC{Servers: []string{gs.URL, "http://127.0.0.1:1"}}, ChainID: 84532, HTLC: good.HTLC, Token: usdc, USDC: usdc}
+	if err := ok.check(); err != nil {
+		t.Fatalf("one reachable good server should do: %v", err)
 	}
 }

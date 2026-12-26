@@ -38,9 +38,27 @@ type BaseConf struct {
 	Token   altcoin.EVMAddress // zero for ETH
 	USDC    altcoin.EVMAddress // the token the contract was deployed for
 
+	// Nonces is shared by every BaseConf that signs with the same key (ETH
+	// and USDC use one address), so their transactions never share a nonce.
+	Nonces *NonceBook
+
 	mu       sync.Mutex
-	verified bool
-	nonces   map[altcoin.EVMAddress]uint64 // next nonce we will use
+	verified map[string]bool      // RPC servers checked (chain id and contract code)
+	retryAt  map[string]time.Time // unreachable servers: when to check them again
+	own      NonceBook            // used when Nonces is nil
+}
+
+// NonceBook remembers the next nonce we will use per address.
+type NonceBook struct {
+	mu   sync.Mutex
+	next map[altcoin.EVMAddress]uint64
+}
+
+func (b *BaseConf) book() *NonceBook {
+	if b.Nonces != nil {
+		return b.Nonces
+	}
+	return &b.own
 }
 
 // BaseTxRec is one of our transactions (approve, fund or spend): the
@@ -88,28 +106,73 @@ func (b *BaseConf) Check() error { return b.check() }
 
 func (b *BaseConf) check() error {
 	b.mu.Lock()
-	ok := b.verified
+	if b.verified == nil {
+		b.verified, b.retryAt = map[string]bool{}, map[string]time.Time{}
+	}
+	var todo []string
+	for _, srv := range b.RPC.Servers {
+		if !b.verified[srv] && time.Now().After(b.retryAt[srv]) {
+			todo = append(todo, srv)
+		}
+	}
 	b.mu.Unlock()
-	if ok {
-		return nil
+	if len(todo) == 0 {
+		return b.useVerified()
 	}
-	id, err := b.RPC.ChainID()
-	if err != nil {
+	// Every server is checked on its own: a failover must never land on a
+	// server on another chain or with other code at the contract address.
+	var unreachable error
+	for _, srv := range todo {
+		one := b.RPC.Single(srv)
+		id, err := one.ChainID()
+		if err != nil {
+			unreachable = err
+			b.mu.Lock()
+			b.retryAt[srv] = time.Now().Add(10 * time.Minute)
+			b.mu.Unlock()
+			continue
+		}
+		if id != b.ChainID {
+			return fmt.Errorf("the Base RPC server %s is on chain %d, not %d", srv, id, b.ChainID)
+		}
+		code, err := one.Code(b.HTLC)
+		if err != nil {
+			unreachable = err
+			b.mu.Lock()
+			b.retryAt[srv] = time.Now().Add(10 * time.Minute)
+			b.mu.Unlock()
+			continue
+		}
+		if err := altcoin.VerifyHTLCCode(code, b.USDC); err != nil {
+			return fmt.Errorf("the Base RPC server %s: %w", srv, err)
+		}
+		b.mu.Lock()
+		b.verified[srv] = true
+		b.mu.Unlock()
+	}
+	if err := b.useVerified(); err != nil {
+		if unreachable != nil {
+			return fmt.Errorf("could not reach a Base RPC server: %w", unreachable)
+		}
 		return err
 	}
-	if id != b.ChainID {
-		return fmt.Errorf("the Base RPC server is on chain %d, not %d", id, b.ChainID)
-	}
-	code, err := b.RPC.Code(b.HTLC)
-	if err != nil {
-		return err
-	}
-	if err := altcoin.VerifyHTLCCode(code, b.USDC); err != nil {
-		return err
-	}
+	return nil
+}
+
+// useVerified points the RPC client at the servers checked so far.
+func (b *BaseConf) useVerified() error {
 	b.mu.Lock()
-	b.verified = true
+	var ok []string
+	for _, srv := range b.RPC.Servers {
+		if b.verified[srv] {
+			ok = append(ok, srv)
+		}
+	}
 	b.mu.Unlock()
+	if len(ok) == 0 {
+		return errors.New("no Base RPC server checked yet")
+	}
+	b.RPC.Use(ok)
 	return nil
 }
 
@@ -175,15 +238,36 @@ func (e *Engine) baseFind(s *Swap) (altcoin.UTXO, bool, error) {
 	if l.Sender != t.sender || l.Receiver != t.receiver || l.Token != t.token || l.Amount.Cmp(t.amount) != 0 || l.Hash != t.hash || l.Expiry != t.expiry {
 		return altcoin.UTXO{}, false, errors.New("the Base lock does not match the swap")
 	}
-	head, err := b.RPC.Head("latest")
+	head, err := b.safeHead()
 	if err != nil {
 		return altcoin.UTXO{}, false, err
 	}
 	confs := 0
-	if head.Number >= l.Block {
-		confs = int(head.Number-l.Block) + 1
+	if head >= l.Block {
+		confs = int(head-l.Block) + 1
 	}
 	return altcoin.UTXO{TxID: idHex(t.id), Value: s.Doge, Confirmations: confs}, true, nil
+}
+
+// unsafeMargin: blocks taken off the latest head when a server has no
+// "safe" head (10 minutes on Base).
+const unsafeMargin = 300
+
+// safeHead is the newest Base block already posted to Ethereum ("safe"):
+// blocks after it come only from the sequencer and could still change, so
+// confirmations are counted from here.
+func (b *BaseConf) safeHead() (uint64, error) {
+	if h, err := b.RPC.Head("safe"); err == nil && h.Number > 0 {
+		return h.Number, nil
+	}
+	h, err := b.RPC.Head("latest")
+	if err != nil {
+		return 0, err
+	}
+	if h.Number < unsafeMargin {
+		return 0, nil
+	}
+	return h.Number - unsafeMargin, nil
 }
 
 // ---- sending transactions ---------------------------------------------------------------
@@ -195,15 +279,16 @@ func (b *BaseConf) nonce(addr altcoin.EVMAddress) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.nonces == nil {
-		b.nonces = map[altcoin.EVMAddress]uint64{}
+	nb := b.book()
+	nb.mu.Lock()
+	defer nb.mu.Unlock()
+	if nb.next == nil {
+		nb.next = map[altcoin.EVMAddress]uint64{}
 	}
-	if m := b.nonces[addr]; m > n {
+	if m := nb.next[addr]; m > n {
 		n = m
 	}
-	b.nonces[addr] = n + 1
+	nb.next[addr] = n + 1
 	return n, nil
 }
 
@@ -471,7 +556,7 @@ func (e *Engine) baseFund(s *Swap) error {
 			return err
 		}
 		if al.Cmp(t.amount) < 0 {
-			ast, _, err := e.baseCheck(s, "approve", b, from)
+			ast, ar, err := e.baseCheck(s, "approve", b, from)
 			if err != nil {
 				return err
 			}
@@ -479,7 +564,12 @@ func (e *Engine) baseFund(s *Swap) error {
 			case basePending:
 				return e.basePush(s, "approve", a)
 			case baseMined:
-				return errors.New("waiting for the USDC approval to show")
+				// Mined a while ago yet the allowance is short: another of our
+				// USDC locks used it. Approve again rather than wait forever.
+				if head, herr := b.RPC.Head("latest"); herr != nil || head.Number <= ar.Block+5 {
+					return errors.New("waiting for the USDC approval to show")
+				}
+				delete(s.BaseTx, "approve")
 			case baseFailed:
 				if err := e.baseFailedWait(s, "approve"); err != nil {
 					return err
@@ -609,8 +699,8 @@ func (e *Engine) baseSecret(s *Swap) (secret [32]byte, spendTx string, found boo
 		if err != nil {
 			return secret, "", false, err
 		}
-		if sec == ([32]byte{}) {
-			return secret, "", false, errors.New("the Base lock is claimed but its secret is missing")
+		if !altcoin.SecretMatches(sec, t.hash) {
+			return secret, "", false, errors.New("the Base lock is claimed but its secret does not match the swap")
 		}
 		return sec, "claim of " + idHex(t.id), true, nil
 	case altcoin.HTLCRefunded:
@@ -649,14 +739,14 @@ func (e *Engine) baseConfs(s *Swap, id string) (int, error) {
 	}
 	switch st {
 	case baseMined:
-		head, err := b.RPC.Head("latest")
+		head, err := b.safeHead()
 		if err != nil {
 			return 0, err
 		}
-		if head.Number < r.Block {
+		if head < r.Block {
 			return 0, nil
 		}
-		return int(head.Number-r.Block) + 1, nil
+		return int(head-r.Block) + 1, nil
 	case baseFailed, baseDropped, baseNone:
 		if kind == "fund" { // a dropped lock may have been made by an earlier version
 			if u, ok, err := e.baseFind(s); err == nil && ok {

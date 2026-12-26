@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vyrion-network/vyrion-node/internal/altcoin"
+	"github.com/vyrion-network/vyrion-node/internal/blockchain"
 )
 
 // TakeView is a take with everything the buyer's page needs.
@@ -93,7 +94,7 @@ func (b *Board) view(t *Take) TakeView {
 			if l, err := b.Base.Lock(b.HTLC, id); err == nil {
 				v.BaseState = []string{"none", "locked", "claimed", "refunded"}[min(l.State, 3)]
 				if l.State == altcoin.HTLCClaimed && t.Secret == "" {
-					if sec, err := b.Base.Secret(b.HTLC, id); err == nil && sec != ([32]byte{}) {
+					if sec, err := b.Base.Secret(b.HTLC, id); err == nil && altcoin.SecretMatches(sec, [32]byte(h)) {
 						b.mu.Lock()
 						if tt := b.takes[t.ID]; tt != nil && tt.Secret == "" {
 							tt.Secret = hex.EncodeToString(sec[:])
@@ -145,8 +146,10 @@ func (b *Board) Routes(mux *http.ServeMux, allow func(ip string) bool, ip func(*
 		}
 	}
 	mux.HandleFunc("GET /api/v1/board/info", func(w http.ResponseWriter, r *http.Request) {
+		smallPay, smallResp, smallInit := TakeTiming(100 * blockchain.Coin)
 		writeJSON(w, 200, map[string]any{"network": b.Network, "chain_id": b.ChainID, "contract": b.HTLC.String(), "usdc": b.USDC.String(),
-			"enabled": b.ready() == nil, "vyrn_lock_hours": InitLife.Hours(), "base_lock_hours": RespLife.Hours(), "lock_within_minutes": LockBy.Minutes()})
+			"enabled": b.ready() == nil, "vyrn_lock_hours": smallInit.Hours(), "base_lock_hours": smallResp.Hours(), "lock_within_minutes": smallPay.Minutes(),
+			"timing_note": "for purchases up to 100 VYRN; bigger ones get longer deadlines for their confirmations"})
 	})
 	mux.HandleFunc("GET /api/v1/board/offers", func(w http.ResponseWriter, r *http.Request) {
 		coin := strings.ToUpper(r.URL.Query().Get("coin"))

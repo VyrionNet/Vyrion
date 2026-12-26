@@ -95,6 +95,9 @@ type Service struct {
 	serveSem  chan struct{}
 	lastBlock time.Time
 	mineWait  string
+	tipSeen   blockchain.Hash // MiningReady: the tip when it last changed
+	tipAt     time.Time       // ...and when that was
+	staleWarn bool
 	inbound   map[string]*InboundPeer // nodes that connect to us (often behind NAT)
 	netc      netCache                // NetworkNodes cache
 	started   time.Time
@@ -136,7 +139,7 @@ type tipMsg struct {
 // New wires the service; call Start to begin syncing.
 func New(p *blockchain.Params, c *blockchain.Chain, mp *blockchain.Mempool, w *wallet.Wallet, log *slog.Logger) *Service {
 	s := &Service{P: p, Chain: c, Mempool: mp, Wallet: w, Log: log,
-		Client:   &http.Client{Timeout: 60 * time.Second},
+		Client:   &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		peerTips: map[string]PeerTip{}, syncKick: make(chan struct{}, 1),
 		relayed: map[blockchain.Hash]bool{}, started: time.Now(),
 		syncing: map[string]bool{}, serveSem: make(chan struct{}, 8), Peers: func() []string { return nil }}
@@ -222,7 +225,8 @@ func (s *Service) Handler() http.Handler {
 			w.Write(b)
 		}
 	})
-	mux.HandleFunc("POST /p2p/chain/block", func(w http.ResponseWriter, r *http.Request) {
+	blocksIn, txsIn := defaultBlockIntake(), defaultTxIntake()
+	mux.HandleFunc("POST /p2p/chain/block", blocksIn.guard(func(w http.ResponseWriter, r *http.Request) {
 		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, blockchain.MaxBlockBytes+1024))
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": "too large"})
@@ -247,8 +251,8 @@ func (s *Service) Handler() http.Handler {
 			res["error"] = err.Error()
 		}
 		writeJSON(w, 200, res)
-	})
-	mux.HandleFunc("POST /p2p/chain/tx", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("POST /p2p/chain/tx", txsIn.guard(func(w http.ResponseWriter, r *http.Request) {
 		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRelayTxBytes))
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": "too large"})
@@ -264,7 +268,7 @@ func (s *Service) Handler() http.Handler {
 		}
 		s.relayTx(t)
 		writeJSON(w, 200, map[string]any{"accepted": true, "txid": t.ID().String()})
-	})
+	}))
 	return mux
 }
 
@@ -938,14 +942,19 @@ func (s *Service) MiningReady() error {
 	if s.P.Name == "regtest" {
 		return nil
 	}
-	if s.Syncing() {
+	// A peer saying it is ahead pauses the miner only while that claim is
+	// backed by blocks we actually receive. Heights and work in headers and
+	// status answers are not proven, so a claim that brings no new block
+	// for staleClaim is ignored instead of stopping mining for good.
+	stalled := s.tipStalled()
+	if s.Syncing() && !stalled {
 		tip := s.Chain.Tip()
 		return fmt.Errorf("catching up with the network (block %d of %d); mining starts when synced", tip.Height, s.BestPeerHeight())
 	}
 	inbound := s.InboundPeers()
 	h := s.Chain.Height()
 	for _, p := range inbound {
-		if p.Height > h+2 { // a node that connects to us is ahead: it pushes us its blocks
+		if p.Height > h+2 && !stalled { // a node that connects to us is ahead: it pushes us its blocks
 			return fmt.Errorf("receiving newer blocks from the network (block %d of %d); mining starts when caught up", h, p.Height)
 		}
 	}
@@ -958,6 +967,33 @@ func (s *Service) MiningReady() error {
 		}
 	}
 	return errors.New("not connected to the Vyrion network yet; mining starts once a peer answers (check your internet connection, or add a peer with addnode=)")
+}
+
+// staleClaim is how long "a peer is ahead" may hold the miner without any
+// new block arriving.
+var staleClaim = 5 * time.Minute
+
+// tipStalled reports whether our tip has not changed for staleClaim. It is
+// only used to stop unproven "ahead" claims from pausing the miner.
+func (s *Service) tipStalled() bool {
+	tip := s.Chain.Tip()
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if tip.Hash != s.tipSeen || s.tipAt.IsZero() {
+		s.tipSeen, s.tipAt, s.staleWarn = tip.Hash, now, false
+		return false
+	}
+	if now.Sub(s.tipAt) < staleClaim {
+		return false
+	}
+	if !s.staleWarn {
+		s.staleWarn = true
+		if s.Log != nil {
+			s.Log.Warn("a peer reports a longer chain but no new block has arrived; mining resumes on our chain", "height", tip.Height)
+		}
+	}
+	return true
 }
 
 func (s *Service) setMineWait(msg string) {
